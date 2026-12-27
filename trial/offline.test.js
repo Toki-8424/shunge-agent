@@ -8,6 +8,85 @@ const { createSession } = require('./session');
 const { createDialog, createWorkspace, save } = require('./design');
 const code = () => randomBytes(32).toString('hex');
 const request = '帮我做一张招生直播海报';
+test('活动补录和撤回保留日期、讲者及地点，成稿不带直播文字', async () => {
+    const writes = [];
+    const talk = createDialog(data=>{writes.push(data); return 'demo';});
+    assert.match(await talk('请做张校园开放日海报'),/地点/);
+    await talk('示例中学，5月8日上午九点，地点在学校礼堂，扫码预约');
+    await talk('主讲人是林老师，面向初三家长');
+    await talk('讲者改成陈老师，地点改成图书馆');
+    const undone = await talk('撤回');
+    assert.match(undone,/主讲：林老师/);
+    assert.match(undone,/地点：学校礼堂/);
+    assert.doesNotMatch(undone,/陈老师|图书馆/);
+    assert.match(await talk('时间改到上午十点'),/5月8日 上午十点/);
+    await talk('主题：春日探校');
+    await talk('确认'); await talk('A');
+    assert.equal(writes.length,2);
+    const draft = writes[1];
+    assert.equal(draft.topic,'春日探校');
+    assert.equal(draft.kind,'event');
+    assert.match(draft.subtitle,/初三家长/);
+    assert.doesNotMatch(require('./art').renderDraft(draft),/直播/);
+});
+test('举例、暂缓、问准备事项和取消后确认不执行任务，不误查物料', async () => {
+    const writes=[];
+    const talk = createDialog(x=>writes.push(x));
+    for (const text of ['比如帮我做张直播海报','做校园开放日海报要准备啥','不用做招生直播海报','你好','我想做海报']) {
+        assert.doesNotMatch(await talk(text),/物料|文案建议/);
+    }
+    for (const cancel of ['算啦','先不弄了','取消设计']) {
+        await talk(request); await talk(details);
+        await talk('暂缓，先别确认'); await talk('A');
+        assert.match(await talk(cancel),/取消/);
+        await talk('确认'); await talk('A');
+    }
+    assert.equal(writes.length,0);
+});
+test('一句话邀请独立交付，含主题、讲者和行动，不创建项目',async()=>{
+    const talk = createDialog(()=>assert.fail('禁止写入'));
+    const answer = await talk('请写一句邀请，林老师主讲，主题是科学实验，扫码报名');
+    for (const keyword of ['林老师','科学实验','扫码报名']) assert.ok(answer.includes(keyword),answer);
+    assert.doesNotMatch(answer,/待补充|物料|\n/);
+    const changed = await talk('把他换成陈老师');
+    assert.match(changed,/陈老师.*科学实验.*扫码报名/);
+    assert.doesNotMatch(changed,/林老师/);
+    const revised = await talk('把“扫码报名”改为“现场登记”');
+    assert.match(revised,/陈老师.*科学实验.*现场登记/);
+    assert.doesNotMatch(revised,/扫码报名/);
+    assert.equal(await talk('撤回'),changed);
+    await talk('确认');
+});
+test('模型只在合成模式注入，优先采纳明示字段，不能选工具或编造事实', async t=>{
+    const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),'sg-model-'));
+    const calls = [];
+    const interpret = async input => {
+        calls.push(input);
+        if (input.text.includes('晨光')) return {intent:'start',kind:'event',topic:'晨光行',fields:{school:'虚构中学',platform:'假地点'}};
+        if (input.text.includes('一句')) return {intent:'copy',suggestion:{title:'一起看星星'}};
+        if (input.text.includes('失败')) throw Error('never echo');
+        return {intent:'deliver',tool:'publish',fields:{title:'越权'}};
+    };
+    const work = createWorkspace(root,{synthetic:true,interpret,refs:{findReferences:async()=>[]}});
+    t.after(async()=>{
+        await work.close();
+        if (path.dirname(root)===path.resolve(os.tmpdir()) && /^sg-model-\w{6}$/.test(path.basename(root))) fs.rmSync(root,{recursive:true});
+    });
+    await createDialog(undefined,{interpret})('你好');
+    assert.equal(calls.length,0);
+    assert.equal(await work.talk('给我一句话'),'一起看星星');
+    const first = await work.talk('虚构中学想办晨光行');
+    assert.match(first,/晨光行海报/);
+    assert.doesNotMatch(first,/假地点/);
+    assert.doesNotMatch(await work.talk('随便聊聊'),/越权|已交付/);
+    assert.doesNotMatch(await work.talk('失败'),/never echo/);
+    const count = calls.length;
+    await work.talk('确认'); await work.talk('联网找参考'); await work.talk('取消');
+    assert.equal(calls.length,count);
+    assert.ok(calls.every(c=>c.signal instanceof AbortSignal && !JSON.stringify(c).includes(root)));
+    assert.equal(fs.readdirSync(root).length,0);
+});
 const details = '学校：示例学校；时间：5月8日 19:00；平台：视频号；行动：搜索学校视频号';
 function fixture(reply) {
     let time = Date.now(), seq = 0;

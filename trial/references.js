@@ -106,11 +106,11 @@ function colors(pixels) {
     return [hex(primary, .77, 10), hex(primary, .21, 12), hex(primary, .08, 234), hex(accent, .85, 16)];
 }
 
-async function findReferences(brief = {}, { online = false } = {}) {
-    const hits = online === true ? await publicMatches() : [];
+async function findReferences(brief = {}, { online = false, synthetic = false } = {}) {
+    const hits = !synthetic && online === true ? await publicMatches() : [];
     const text = typeof brief === 'string' ? brief : [brief.title, brief.subtitle, brief.school, brief.query].join(' ');
     let files;
-    try { files = fs.readdirSync(root).sort(); } catch { return []; }
+    try { files = synthetic ? [...catalog.keys()].filter(k=>!k.startsWith('PIA')).sort() : fs.readdirSync(root).sort(); } catch { return []; }
     const found = new Map();
     for (const name of files) {
         try {

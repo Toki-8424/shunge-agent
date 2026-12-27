@@ -14,10 +14,15 @@ const validId = id => typeof id === 'string' && /^[a-f0-9]{8}$/i.test(id);
 
 function check(data) {
   const issues = [];
+  if (data?.kind !== undefined && !['live', 'event'].includes(data.kind)) issues.push('请核对海报类型');
+  for (const key of ['speaker','audience','topic']) {
+    if (data?.[key] !== undefined && (typeof data[key] !== 'string' || !data[key].trim() || Array.from(data[key]).length > 20 || /[<>\p{Cc}]/u.test(data[key]))) issues.push('请核对主题、讲者和受众');
+  }
   for (const key of fields) {
     const value = data?.[key];
-    if (typeof value !== 'string' || !value.trim()) issues.push(`请补充${labels[key]}`);
-    else if (/待填写|待补充|待确认|待定|未填写|占位|\b(?:TBD|TODO)\b/i.test(value)) issues.push(`请核对${labels[key]}中的占位内容`);
+    const name = data?.kind === 'event' && key === 'platform' ? '地点' : labels[key];
+    if (typeof value !== 'string' || !value.trim()) issues.push(`请补充${name}`);
+    else if (/待填写|待补充|待确认|待定|未填写|占位|\b(?:TBD|TODO)\b/i.test(value)) issues.push(`请核对${name}中的占位内容`);
   }
   if (!['A', 'B', 'C'].includes(data?.style)) issues.push('请选择 A、B 或 C 风格');
   const { layout, palette, referenceId } = data ?? {};

@@ -18,8 +18,8 @@ async function setup(t, onSave) {
         assert.ok(path.basename(base).startsWith('canvas-test-'));
         fs.rmSync(base, {recursive:true});
     });
-    const publish = target => {
-        const entry = sync.publish({dir:target, data});
+    const publish = (target, brief = data) => {
+        const entry = sync.publish({dir:target, data:brief});
         assert.equal(fs.statSync(entry).mode & 0o777, 0o600);
         const url = new URL(fs.readFileSync(entry, 'utf8').match(/href="([^"]+)"/)[1]);
         assert.equal(url.hostname, '127.0.0.1');
@@ -59,6 +59,32 @@ test('双击入口指向回环，完整保存，旧标签失效，新版可继�
     assert.equal((await request(url,data)).status,409);
     assert.equal((await request(url,{...changed,palette:undefined},{'If-Match':'2'})).status,200);
     assert.deepEqual(saves,[{dir,data:changed},{dir,data:changed}]);
+});
+
+test('活动和直播类型锁定，旧版直播兼容，活动信息由服务端保留', async t => {
+    const saves = [];
+    const {url,dir,publish} = await setup(t, ({data}) => saves.push(data));
+    const event = {...data,kind:'event',topic:'校园开放日',audience:'家长',platform:'操场',action:'现场签到'};
+    assert.equal((await request(url,event)).status,400);
+    assert.equal((await request(url,{...data,kind:'live'})).status,200);
+    assert.deepEqual(saves,[data]);
+    assert.throws(() => publish(dir,{...event,kind:'other'}));
+    assert.throws(() => publish(dir,{...event,topic:'字'.repeat(21)}));
+    const current = publish(dir,event);
+    const page = await request(current);
+    assert.equal(page.status,200);
+    assert.ok(page.text.includes('"kind":"event"') && page.text.includes('"topic":"校园开放日"'));
+    for (const patch of [{kind:undefined},{kind:'live'},{kind:null},{kind:'other'},{topic:'替换'},{audience:'学生'},{speaker:'新增'}]) {
+        assert.equal((await request(current,{...event,...patch})).status,400);
+    }
+    const edited = {...event,title:'访校邀请'};
+    assert.equal((await request(current,{...edited,audience:undefined})).status,200);
+    assert.deepEqual(saves,[data,edited]);
+    const live = {...data,kind:'live',speaker:'张老师'};
+    const latest = publish(dir,live);
+    assert.equal((await request(latest,{...live,kind:'event'})).status,400);
+    assert.equal((await request(latest,data)).status,200);
+    assert.deepEqual(saves,[data,edited,live]);
 });
 
 test('拒绝陌生 Host、跨域、陌生路径、伪造目录、无效内容和超限请求', async t => {

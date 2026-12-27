@@ -1,10 +1,21 @@
 'use strict';
 
-const fields = {
+const liveFields = {
   school: ['学校', 22, '学校名称待确认'], title: ['主标题', 20, '招生直播'],
   subtitle: ['副标题', 30, '走进校园，了解招生信息'], time: ['直播时间', 24, '时间待确认'],
   platform: ['直播平台', 22, '平台待确认'], action: ['行动提示', 14, '关注直播']
 };
+function fieldsOf(input) {
+  if (input?.kind!=='event') return liveFields;
+  return {
+    school:liveFields.school,
+    title:['主标题',20,typeof input.topic==='string' && input.topic.trim() || '校园开放日'],
+    subtitle:['副标题',30,'走进校园，和我们面对面交流'],
+    time:['活动时间',24,'时间待确认'],platform:['活动地点',22,'地点待确认'],
+    action:['参与方式',14,'参与方式待确认']
+  };
+}
+const scriptData = value=>JSON.stringify(value).replace(/</g,'\\u003c');
 const themes = {
   A: ['蓝白简约', '#f3f9ff', '#072c5c', '#007BFF', '#fff', '#fff'],
   B: ['暖橘插画', '#fff2d5', '#592e20', '#954419', '#ffdf91', '#fff9e7'],
@@ -90,6 +101,8 @@ function contrast(bg, preferred) {
 }
 
 function poster(input, style, boxes) {
+  const event=input?.kind==='event';
+  const fields=fieldsOf(input);
   const palette=paletteOf(input);
   let [,paper, ink, accent, panel, reverse] = themes[style];
   let illustration = {A:architecture,B:landscape,C:cosmos}[style]();
@@ -124,11 +137,11 @@ function poster(input, style, boxes) {
   ${illustration}
   <path d="M76 152H1004" stroke="${ink}" opacity=".23" stroke-width="2"/>
   <circle id="${style}-mark" cx="90" cy="95" r="13" fill="${accent}"/>
-  <text x="1005" y="106" text-anchor="end" font-size="28" font-weight="700" letter-spacing="4">LIVE</text>
-  <text x="${centered?540:76}" y="232" text-anchor="${centered?'middle':'start'}" fill="${palette?contrast(paper,accent):accent}" font-size="29" letter-spacing="7">ADMISSIONS LIVE</text>
+  <text x="1005" y="106" text-anchor="end" font-size="28" font-weight="700" letter-spacing="4">${event?'EVENT':'LIVE'}</text>
+  <text x="${centered?540:76}" y="232" text-anchor="${centered?'middle':'start'}" fill="${palette?contrast(paper,accent):accent}" font-size="29" letter-spacing="7">${event?'CAMPUS EVENT':'ADMISSIONS LIVE'}</text>
   <rect x="60" y="1368" width="960" height="265" rx="${style==='C'?12:42}" fill="${panel}" stroke="${accent}" stroke-opacity=".27" stroke-width="2"/>
   <path d="M105 1500H975" stroke="${ink}" opacity=".21"/>
-  <g fill="${ink}" font-size="32"><text x="110" y="1449">直播时间</text><text x="110" y="1580">直播平台</text></g>
+  <g fill="${ink}" font-size="32"><text x="110" y="1449">${fields.time[0]}</text><text x="110" y="1580">${fields.platform[0]}</text></g>
   <rect x="60" y="1672" width="960" height="134" rx="${style==='B'?67:22}" fill="${accent}"/>
   <text x="540" y="1876" text-anchor="middle" font-size="26" letter-spacing="3">具体信息以校方发布为准</text>
   <g data-slot="photo"></g><g data-slot="logo"></g><g data-slot="qr"></g>
@@ -142,8 +155,9 @@ function poster(input, style, boxes) {
 // Conservative glyph estimates for offline preflight, based on the actual rendered lines.
 function inspectLayout(input={}) {
   const style=styleOf(input);
-  const boxes=[['直播标记',925,80,1004,112],['英文标记',style==='A'?76:350,205,style==='A'?463:730,236],
-    ['时间标签',110,1420,238,1454],['平台标签',110,1551,238,1585],['底部说明',380,1852,700,1882]];
+  const event=input?.kind==='event';
+  const boxes=[[event?'活动标记':'直播标记',event?892:925,80,1004,112],['英文标记',style==='A'?76:350,205,style==='A'?463:730,236],
+    ['时间标签',110,1420,238,1454],[event?'地点标签':'平台标签',110,1551,238,1585],['底部说明',380,1852,700,1882]];
   poster(input,style,boxes);
   const issues=new Set();
   for (let i=5;i<boxes.length;i++) {
@@ -247,7 +261,7 @@ function bindImages() {
   refresh();
 }
 
-function editor(fields, layout) {
+function editor(fields, layout, filename) {
   const el = id => document.getElementById(id);
   const svg = document.querySelector('svg');
   const select = el('field'), copy = el('copy'), size = el('size');
@@ -359,7 +373,7 @@ function editor(fields, layout) {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = '招生直播海报.'+ext;
+    link.download = filename+'.'+ext;
     link.click();
     setTimeout(()=>URL.revokeObjectURL(url),10000);
   }
@@ -420,7 +434,7 @@ function connectEditor(brief,revision,fields) {
         return;
       }
       if (response.status===422) {
-        status.textContent='未保存，请核对直播时间并整理排版后重试。';
+        status.textContent='未保存，请核对'+fields.time[0]+'并整理排版后重试。';
         button.disabled=false;
         return;
       }
@@ -436,15 +450,22 @@ function connectEditor(brief,revision,fields) {
 }
 
 function renderEditor(input={},options={}) {
+  const event=input?.kind==='event';
+  const fields=fieldsOf(input);
+  const name=event?'校园活动':'招生直播';
   const palette=paletteOf(input);
   const brief={style:styleOf(input)};
+  if (event) {
+    brief.kind='event';
+    if (typeof input.topic==='string') brief.topic=input.topic;
+  }
   if (palette) brief.palette=palette;
   if (typeof input?.referenceId==='string' && /^[\w.-]{1,160}$/.test(input.referenceId)) brief.referenceId=input.referenceId;
   const online=Number.isSafeInteger(options?.revision)&&options.revision>=0;
-  const connect=online?`;(${connectEditor.toString()})(${JSON.stringify(brief)},${options.revision},${JSON.stringify(fields)})`:'';
+  const connect=online?`;(${connectEditor.toString()})(${scriptData(brief)},${options.revision},${scriptData(fields)})`:'';
   return `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src blob: data:; connect-src ${online?"'self'":"'none'"}; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-  <title>招生直播 · ${online?'本机项目':'离线编辑'}</title><style>
+  <title>${name} · ${online?'本机项目':'离线编辑'}</title><style>
   *{box-sizing:border-box}body{margin:0;background:radial-gradient(#ced9e6 1px,transparent 1px) 0 0/18px 18px,#edf2f7;color:#102845;font:15px/1.5 system-ui,sans-serif}main{display:flex;justify-content:center;align-items:center;gap:36px;padding:24px;min-height:100vh}
   svg{width:min(48vw,51vh);height:auto;box-shadow:0 12px 40px #1233;user-select:none}aside{width:360px;padding:24px;background:white;border-radius:16px;box-shadow:0 12px 40px #17385f15}aside p{margin:8px 0}#status{margin-bottom:0;text-align:center}#note{font-size:13px}
   [data-field]{cursor:move;touch-action:none}.active{outline:3px dashed #ec8c05;outline-offset:7px}h1{font-size:24px;margin:0}p{font-size:14px;color:#49627d}label{display:block;margin-top:18px;font-weight:600}
@@ -452,7 +473,7 @@ function renderEditor(input={},options={}) {
   details{margin:12px 0;padding:12px;border-radius:10px;background:#eff5fc}summary{font-weight:600;cursor:pointer}#picture{font-size:13px}#pictureNote{color:#0553a6}
   @media(min-width:741px){svg{position:sticky;top:24px;align-self:flex-start}main{padding-top:max(24px,4.66vh)}}
   @media(max-width:740px){main{flex-direction:column;padding:14px;gap:14px}svg{width:min(94vw,33vh)}aside{width:min(100%,420px);padding:16px}label{margin-top:8px}}</style>
-  <main>${renderDraft(input)}<aside><h1>编辑直播海报</h1><p>${themes[styleOf(input)][0]} · 1080 × 1920<br>拖动预览中的文字，或在下方选择文字层。</p><p id="mode">离线编辑 · 修改不会同步到项目。关闭前请下载 SVG 或 PNG。</p>
+  <main>${renderDraft(input)}<aside><h1>编辑${event?'活动':'直播'}海报</h1><p>${themes[styleOf(input)][0]} · 1080 × 1920<br>拖动预览中的文字，或在下方选择文字层。</p><p id="mode">离线编辑 · 修改不会同步到项目。关闭前请下载 SVG 或 PNG。</p>
   ${palette?`<p>参考配色 · 仅取色，未使用原图</p><div style="display:flex;border-radius:8px;overflow:hidden">${palette.map(c=>`<span title="${c}" style="flex:1;height:22px;background:${c}"></span>`).join('')}</div>`:''}
   <label>文字层<select id="field">${Object.entries(fields).map(([key,[label]])=>`<option value="${key}">${label}</option>`).join('')}</select></label>
   <label>内容<input id="copy" autocomplete="off"></label><p role="status" id="note"></p>
@@ -463,7 +484,7 @@ function renderEditor(input={},options={}) {
   <input id="picture" type="file" accept="image/png,image/jpeg" aria-label="选择 PNG 或 JPEG 图片"><p id="pictureNote" role="status">PNG 或 JPEG，最大 20 MB。</p>
   <div style="display:flex;gap:8px"><button id="removePicture" disabled>移除此图</button><button id="undoPicture" disabled>撤销图片操作</button></div></details>
   <button hidden id="sync">保存到本机项目</button><div style="display:flex;gap:8px"><button id="save">下载 SVG</button><button id="png" style="background:#045fc7;color:white;margin-top:14px">高清 PNG</button></div><p id="status" role="status">高清 PNG · 2160 × 3840</p></aside></main>
-  <script>(${editor.toString()})(${JSON.stringify(fields)},${layout.toString()});(${bindImages.toString()})()${connect}</script></html>`;
+  <script>(${editor.toString()})(${scriptData(fields)},${layout.toString()},${scriptData(name+'海报')});(${bindImages.toString()})()${connect}</script></html>`;
 }
 
 module.exports = {renderDraft,renderStyles,renderEditor,inspectLayout};

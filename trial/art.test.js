@@ -128,9 +128,10 @@ test('palette and offsets round trip without copying reference paths or untruste
   assert.ok(inspectLayout({layout:{title:{y:145}}}).some(s=>s.includes('重叠')));
 });
 
-test('simulated local saves retain revision, reference, offset and handle conflict',async()=>{
+for (const event of [false,true]) test(`simulated ${event?'event':'live'} saves retain revision, reference, offset and handle conflict`,async()=>{
   const palette=['#684838','#221306','#f6f6fa','#fa9031'];
-  const html=renderEditor({palette,referenceId:'demo',style:'C'},{revision:3});
+  const metadata=event?{kind:'event',topic:'春日运动会'}:{};
+  const html=renderEditor({palette,referenceId:'demo',style:'C',...metadata},{revision:3});
   const script=html.match(/<script>([\s\S]*?)<\/script>/)[1];
   const ui={}, requests=[];
   const nodes=['title','school','subtitle','time','platform','action'].map(field=>({
@@ -138,6 +139,10 @@ test('simulated local saves retain revision, reference, offset and handle confli
     getCTM:()=>({inverse:()=>({multiply:()=>({e:12,f:-6})})})
   }));
   const svg={querySelector:()=>nodes[0],querySelectorAll:()=>nodes,getCTM:()=>({})};
+  if(event) {
+    nodes[4].textContent='体育馆';
+    nodes[5].textContent='班级报名';
+  }
   imageFixture(ui,svg);
   const document={getElementById:id=>ui[id]??={},querySelector:()=>svg};
   const location={hostname:'127.0.0.1',protocol:'http:',pathname:'/mock'};
@@ -175,18 +180,44 @@ test('simulated local saves retain revision, reference, offset and handle confli
   assert.equal(imageCalls.length,3);
   await ui.sync.onclick();
   assert.equal(ui.sync.disabled,false);
-  assert.match(ui.status.textContent,/核对直播时间并整理排版/);
+  assert.ok(ui.status.textContent.includes(event?'核对活动时间并整理排版':'核对直播时间并整理排版'));
   await ui.sync.onclick();
   await ui.sync.onclick();
   assert.deepEqual(requests.map(r=>r.request.headers['If-Match']),['3','3','4']);
   assert.equal(requests[0].path,'/mock');
   const body=JSON.parse(requests[0].request.body);
+  assert.equal(body.kind,metadata.kind);
+  assert.equal(body.topic,metadata.topic);
+  if(event) {
+    assert.equal(body.platform,'体育馆');
+    assert.equal(body.action,'班级报名');
+  }
   assert.ok(!requests[0].request.body.includes('data:image'));
   assert.equal(body.referenceId,'demo');
   assert.deepEqual(body.palette,palette);
   assert.deepEqual(body.layout.title,{x:-12,y:6,size:42});
   assert.equal(ui.sync.disabled,true);
   assert.match(ui.status.textContent,/最新画布/);
+});
+
+test('event copy covers all styles, previews, editors, download and preflight',()=>{
+  for(const style of 'ABC') {
+    const input={kind:'event',style};
+    for(const output of [renderDraft(input),renderStyles(input),renderEditor(input),renderEditor(input,{revision:2})]) {
+      assert.ok(!/招生|直播|平台|ADMISSIONS|LIVE/i.test(output));
+      for(const value of ['校园开放日','走进校园，和我们面对面交流','活动时间','活动地点','参与方式待确认','地点待确认']) assert.ok(output.includes(value));
+    }
+    assert.ok(renderEditor(input).includes('校园活动海报'));
+    assert.ok(renderDraft({...input,topic:'秋日游园会'}).includes('秋日游园会'));
+    assert.ok(renderDraft({...input,topic:'秋日游园会',title:'自定标题'}).includes('自定标题'));
+    assert.deepEqual(inspectLayout(input),[]);
+    assert.ok(inspectLayout({...input,layout:{platform:{y:-500}}}).includes('活动地点侵入主插画区域'));
+    assert.equal(renderDraft({style}),renderDraft({kind:'live',style}));
+  }
+  const html=renderEditor({kind:'event',topic:'</script><img>'},{revision:1});
+  assert.ok(!html.includes('<img>'));
+  assert.equal((html.match(/<\/script>/g)||[]).length,1);
+  new vm.Script(html.match(/<script>([\s\S]*?)<\/script>/)[1]);
 });
 
 test('preflight flags text in the illustration without rejecting valid titles',()=>{

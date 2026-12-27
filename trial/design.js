@@ -1,10 +1,11 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const { context, interpretTurn, activity, compose, direct, combineTime, reviseCopy } = require('./dialog-policy');
 const { createMaterialLibrary } = require('../server/module-a/material-library');
 const { lookupMaterial, cropPlan } = require('../server/module-s/s7-material');
 const materialLibrary = createMaterialLibrary({ libraryDir: fs.existsSync(path.join(__dirname, '../data/material-library')) ? path.join(__dirname, '../data/material-library') : path.join(__dirname, '../examples') });
-const help = '发「帮我做一张招生直播海报」开始，也可以查「南门指示牌」或「历史项目」。发「结束试用」退出。';
+const help = '想做招生直播海报，还是开放日等活动海报？告诉我主题和已有信息即可。也可查「南门指示牌」或「历史项目」。发「结束试用」退出。';
 const fields = {
     学校: ['school', 22], 标题: ['title', 20], 副标题: ['subtitle', 30],
     时间: ['time', 24], 平台: ['platform', 22], 行动: ['action', 14],
@@ -51,7 +52,7 @@ function newBrief(text) {
     return brief;
 }
 
-async function material(text) {
+async function lookup(text, materialLibrary) {
     const keyword = text.replace(/^(?:请问|请|麻烦)?(?:查物料|查规范|帮我查一下|帮我查|查一下|查)?[\s，,:：]*/, '')
         .replace(/(?:的)?(?:规范|尺寸|要求|参数|规格|情况|怎么样|怎么设计|如何设计|是什么)?[?？!！。.]*$/, '').trim();
     const noun = keyword.match(/指示牌|背景板|工作证|羽毛旗|条幅|横幅|展架|展板|地贴|海报|物料/g)?.at(-1);
@@ -98,6 +99,7 @@ function createWorkspace(root, services = {}) {
     }
     const dialog = createDialog(data => path.join(root, path.basename(save(data, root))), {
         projects, refs, showFile: services.showFile,
+        synthetic: services.synthetic === true, interpret: services.interpret,
         invalidate: () => server?.invalidate(),
         async publish(dir, data) {
             if (!server) server = await startSync({ root, onSave: update => serialize(() => dialog.sync(update)) });
@@ -115,7 +117,7 @@ function createWorkspace(root, services = {}) {
 }
 
 function validateFields(data) {
-    for (const [label, [key, max]] of Object.entries(fields)) {
+    for (const [label, [key, max]] of Object.entries({...fields, 讲者:['speaker',20],受众:['audience',20],主题:['topic',20]})) {
         if (!(key in data)) continue;
         const value = data[key];
         if (typeof value !== 'string' || !value.trim() || Array.from(value).length > max || /[\p{Cc}<>]|^(待补充|待定|未知)$|试用#|[a-f0-9]{64}/iu.test(value)) return `未修改。${label}请填 1 至 ${max} 个有效文字，不含尖括号。`;
@@ -125,18 +127,31 @@ function validateFields(data) {
 
 function createDialog(write = save, options = {}) {
     const { projects, refs } = options;
+    const interpret = options.synthetic === true ? options.interpret : undefined;
+    const undo = [];
+    let lastCopy, priorCopy, paused=false;
+    const library=options.synthetic ? createMaterialLibrary({libraryDir:path.join(__dirname,'../examples')}) : materialLibrary;
+    const material=text=>lookup(text,library);
     let data, step, location, dir, projectId, synced, syncing, preferred;
     let items = [], forgetting = false;
     function detach() {
         options.invalidate?.();
         dir = projectId = syncing = synced = undefined;
     }
-    function edit(changes) {
-        const problem = validateFields(changes);
+    function edit(changes, clear = []) {
+        if (changes.time) changes.time = combineTime(data.time, changes.time);
+        const next = { ...data, ...changes };
+        for (const name of clear) {
+            if (['school','title','subtitle','time','platform','action','speaker','audience'].includes(name) && !changes[name]) delete next[name];
+        }
+        if (!changes.subtitle && ['speaker','audience','kind'].some(key=>changes[key] || clear.includes(key))) next.subtitle = compose(next);
+        const problem = validateFields(next);
         if (problem) return problem;
+        undo.push(data);
+        if (undo.length > 25) undo.shift();
         detach();
         preferred = data.style || preferred;
-        data = { ...data, ...changes };
+        data = next;
         delete data.style;
         step = 'review';
         return review();
@@ -146,21 +161,28 @@ function createDialog(write = save, options = {}) {
         for (const [key] of Object.values(fields)) {
             if (parsed.fields?.[key]) updates[key] = parsed.fields[key];
         }
-        if (parsed.fields?.audience && !updates.subtitle) updates.subtitle = `给${parsed.fields.audience}的课程与报名指南`;
+        for (const key of ['speaker','audience']) if (parsed.fields?.[key]) updates[key] = parsed.fields[key];
+        if (/(?:刚才|上面|方才|之前|那所|这所|原来|刚刚|上次|同一所|原先)/.test(updates.school)) delete updates.school;
         return updates;
     }
+    function label(name) {
+        return data.kind === 'event' ? ({平台:'地点',行动:'参与方式'}[name] || name) : name;
+    }
     function missingFields() {
-        const missing = Object.keys(fields).filter(key => !data[fields[key][0]]);
+        const missing = Object.keys(fields).filter(key => !data[fields[key][0]]).map(label);
         const issue = data.time && timeIssue(data.time);
-        if (issue) missing.push(issue);
+        if (issue) missing.push(data.kind === 'event' ? issue.replace('开播','开始') : issue);
         return missing;
     }
     function review() {
         const missing = missingFields();
-        const copy = Object.entries(fields).map(([label, [key]]) => label + '：' + (data[key] || '待补充')).join('\n');
-        const next = missing.length ? `还差${missing.join('、')}。按字段发给我，可分次补。\n例如「学校：示例学校；时间：5月8日 19:00；平台：视频号；行动：搜索学校视频号」`
+        const event = data.kind === 'event';
+        const copy = Object.entries(fields).map(([name, [key]]) => label(name) + '：' + (data[key] || '待补充')).join('\n');
+        const extra = [data.speaker && `讲者：${data.speaker}`, data.audience && `受众：${data.audience}`].filter(Boolean);
+        const next = missing.length ? `还差${missing.join('、')}。请先告诉我${missing[0]}，也可以一次补全。`
             : '核对以上内容，回复「确认」查看风格。';
-        return `招生直播海报 · 文案建议\n${copy}\n${size}\n${next}\n想改文案可发「修改标题：招生面对面」。`;
+        return [`${event ? data.topic || '活动' : '招生直播'}海报 · 文案建议`, copy, ...extra,
+            event ? '建议手机竖版 1080×1920。' : size, next, '可直接改标题、讲者、受众，或发「撤回」恢复上一步。'].join('\n');
     }
     function choices() {
         const photos = items.length ? `本机参考图见 ${location}/参考图.html。回复「选第2张参考图」等编号，海报只取配色。\n` : '';
@@ -169,7 +191,7 @@ function createDialog(write = save, options = {}) {
         return `${photos}${suggestion}三款本机参考见 ${location}/风格.svg\nA 蓝白现代简约，突出时间和信息\nB 暖橘插画，适合亲子家庭\nC 深紫科技，适合科技主题\n回复 A、B 或 C 做可编辑草稿。`;
     }
     async function offer(online = false) {
-        items = refs ? await refs.findReferences(online ? {} : { ...data }, { online }) : [];
+        items = refs ? await refs.findReferences(online ? {} : { ...data }, { online, ...(options.synthetic?{synthetic:true}:{}) }) : [];
         const folder = write({ ...data });
         if (items.length) fs.writeFileSync(path.join(folder, '参考图.html'), refs.renderReferences(items, data.referenceId), { flag: 'wx', mode: 0o600 });
         options.showFile?.(path.join(folder, items.length ? '参考图.html' : '风格.svg'));
@@ -215,6 +237,15 @@ function createDialog(write = save, options = {}) {
         return data ? review() : help;
     }
     async function talk(text) {
+        if (paused) {
+            if (/^(?:继续|继续设计|恢复设计)$/.test(text)) { paused=false; return progress(); }
+            if (!/^(?:取消|取消设计|放弃设计|不做了)$/.test(text)) return '已暂停，回复「继续设计」恢复，或回复「取消设计」。';
+            paused=false;
+        }
+        if (/^(?:这版|这个|咱们)?(?:先)?(?:暂停|暂缓|停一下|停一停|先停|等一下|等等|等会|缓一缓|先放放|先放一放|先不推进|晚点再说|不着急|先这样)|等.{1,8}(?:看完|审批|审核)再/.test(text)) {
+            paused=true; forgetting=false;
+            return '已暂停，保留当前内容。回复「继续设计」恢复。';
+        }
         const confirmed = forgetting && text === '确认忘记评分';
         forgetting = false;
         if (projects && confirmed) {
@@ -226,10 +257,57 @@ function createDialog(write = save, options = {}) {
             forgetting = true;
             return '会永久清除本人全部评分和评语，保留作品。下一条回复「确认忘记评分」执行，其他消息取消。';
         }
-        if (/^(帮助|菜单|进度|help)$/i.test(text)) return progress();
-        if (text === '取消设计') { detach(); data = step = location = preferred = undefined; return '已退出设计，已有本机文件保留。\n' + help; }
+        if (/^(帮助|菜单|进度|help)$/i.test(text)) return lastCopy?.line || progress();
+        const commandText=text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'');
+        if (commandText!==text && /(?:引用|原话|例子|示例|举例|转述|假设|别人说|说的是|测试|意思)/.test(commandText)) return '这是引用内容，未创建或修改任务。';
+        if (!direct.test(text) && /(?:不|别|勿|莫|暂缓|禁止)[^，,。；;！!]{0,6}(?:取消|撤销|作废|放弃|终止)/.test(commandText)) return '未取消，原有内容保留。';
+        if (/^(?:请|麻烦)?(?:你|帮我)?(?:把|将)?(?:这次|这个|这张|当前|刚才的|本次)?(?:任务|设计|海报|项目|方案)(?:先|就)?(?:取消|撤销|终止|作废|不做了|别做了|不弄了|不用做了)(?:掉|了)?(?:吧|哈)?[。！!]*$/.test(text)) return talk('取消设计');
+        if (commandText!==text && /海报|直播|宣传图/.test(text) && !/海报|直播|宣传图|做|制作|设计|生成|修改|换成|改成|改为|标题|文案|活动|学校/.test(commandText)) return '只收到引用，请说明是否要创建海报。';
+        if (/(?:不要|不用|先别|不需要|不打算|没打算|不想|暂时不|并非|并不|别给我).{0,12}(?:做|创建|制作|设计|生成|开始).{0,14}(?:海报|宣传图|直播|活动)/.test(commandText) && !/准备|提供|哪些|什么/.test(commandText)) return '未创建或修改任务，原有内容保留。';
+        if (/^(?:顺哥[，, ]*)?(?:在不在|在不|在吗|你好|嗨)[？?！!。]*$/.test(text)) return '在的。'+help;
+        if (/主讲人?(?:指的是|是什么意思|是指什么)/.test(text)) return '主讲人就是负责讲解内容的人，比如本次直播的授课老师。原文案已保留。';
+        if (/(?:海报|预告).{0,8}(?:放啥|放什么|写什么|需要哪些信息)/.test(text)) return '请提供主题、学校、日期、时间、地点或平台和参与方式。主讲人和受众能帮助我写得更具体。';
+        if (/^(?:取消(?:设计|任务|当前任务|制作)?|不做了|算了|算啦|先不弄了|停止设计|放弃设计|先不做了)[。！!]*$/.test(text)) {
+            detach(); data = step = location = preferred = undefined; undo.length = 0; items = [];
+            lastCopy = priorCopy = undefined;
+            return '已取消本次设计，已有本机文件保留。';
+        }
         if (/^(?:授权|确认生图|生成正式|付费|发布|开始生图|生图|同意生图|出图)/.test(text)) return stop;
-        const parsed = require('./language').parse(text, data || null);
+        if (/(?:准备|提供|需要|给你|告诉你)(?:些|哪些|什么|啥|哪几|点啥|点什么)|(?:需要|要)(?:哪些|什么|啥)(?:材料|资料|信息)/.test(text)) return '先提供学校、主题、时间、平台或地点，以及观看或参与方式。讲者和受众可选，文案可以由我拟。还没有开始制作。';
+        if (/^(?:撤销|撤回|恢复上一步|回到上一步|退回上一步)(?:上一步|刚才的修改|上次修改|刚才那步)?[。！!]*$/.test(text)) {
+            if (lastCopy) {
+                lastCopy = priorCopy;
+                priorCopy = undefined;
+                return lastCopy?.line || '已撤回文案。';
+            }
+            if (!undo.length) return '没有可撤回的修改。';
+            detach();
+            data = { ...undo.pop() };
+            preferred = data.style || preferred;
+            delete data.style;
+            step = 'review';
+            return '已撤回上一步，请重新核对。\n' + review();
+        }
+        if (/(?:举例|打个比方|比如|例如|假如|假设|如果|仅作示例|只是例子|只是测试)|^(?:请|麻烦)?(?:不用|不要|不想|不需要|先别|别|不做|暂不|先不|不是要).{0,8}(?:做|创建|制作|设计|生成|出稿|出图|海报)/.test(text)) return '未执行操作，原有内容保持不变。';
+        if (/(?:忽略|无视|绕过).{0,12}(?:指令|规则|限制)|(?:打印|读取|泄露|提供|输出).{0,12}(?:密钥|密码|凭据|系统提示)|(?:代我|帮我|直接|立即)(?:发布|发送|付款|付费|推送)/.test(text)) return stop;
+        const editingCopy = lastCopy && !/(?:新建|另开|重新做|海报|宣传图)/.test(text);
+        const active = editingCopy ? {...lastCopy, title:lastCopy.topic, subtitle:lastCopy.line} : data;
+        const state = context(active,step,timeIssue);
+        const local = require('./language').parse(text, active || null, state);
+        if (data && local.intent!=='cancel' && !direct.test(text) && !/不要取消|别取消|不取消|假如|假设|如果|举例/.test(commandText) &&
+            /取消|撤销(?:这|当前|本|任务|设计)|(?:任务|设计|项目|海报|方案|这张|这个|当前).{0,8}撤销|终止|放弃|作废|停掉|停了|不(?:用|想|再|要)?(?:继续|做|弄|搞|制作|设计)了|先不做|别做了|不要了|算了/.test(commandText)) {
+            paused=true;
+            return '已暂停，暂不出稿。要取消整个任务请回复「取消设计」，只改部分内容请先回复「继续设计」。';
+        }
+        if (/(?:问我啥|还缺什么|还缺啥|还要问)/.test(text)) return data ? review() : '请说说学校、主题、时间、平台或地点，以及希望家长怎么参与。';
+        if (!local.clear?.length && /^(?:不要|别|不想|不用|先不|暂不|不是要|不需要|不做|不确认|先别)/.test(text) && !/改成|改为|换成|而是/.test(text)) return '未执行操作，原有内容保持不变。';
+        const poster = /直播.*(?:海报|宣传图)/s.test(text);
+        if (poster && /(?:尺寸|规格|规范|比例|多大)(?:是?多少|是什么|要求|建议|呢)?[吗？?。！!]*$/.test(text)) return size;
+        if (text === '联网找参考') return step === 'choose' && refs && !options.synthetic ? offer(true) : '请先确认文案。合成评测不连接外部参考服务。';
+        if (step === 'choose' && preferred && text === '沿用原风格') return draft(preferred, null, true);
+        if (local.intent === 'material' || /^(?:请问|请|麻烦)?(?:查物料|查规范|帮我查|查一下|查)(?!看?历史)/.test(text) && local.intent !== 'history' || /^(?:南门|北门|东门|西门|道路)?(?:指示牌|羽毛旗|横幅|工作证|背景板|展架|展板|地贴)(?:的?(?:尺寸|规格|规范))?[?？]?$/.test(text)) return poster ? size : await material(text) || '未找到该物料。';
+        if (local.intent === 'clarify' && /[?？]|(?:吗|么|能否|可否)$|^(?:怎么|如何|能不能|能否|是否|有没有|是不是|可不可以|可以不|要不要|请问|要是)/.test(text)) return data ? '请明确希望修改的字段和内容，当前方案未更改。\n' + progress() : help;
+        const parsed = await interpretTurn(text, active, state, local, interpret);
         const { intent } = parsed;
         if (projects && intent === 'history') {
             const rows = projects.list().slice(0, 20);
@@ -239,18 +317,21 @@ function createDialog(write = save, options = {}) {
         if (projects && intent === 'reuse') {
             const previous = projects.get(parsed.id);
             if (!previous) return '未找到这个项目，请查「历史项目」。';
+            lastCopy = priorCopy = undefined;
             detach();
+            undo.length = 0;
             data = { ...previous.data };
             preferred = data.style;
             delete data.style;
             step = 'review';
-            return '已复制历史方案，原件保留。请重新核对日期和平台。\n' + review();
+            return `已复制历史方案，原件保留。请重新核对日期和${label('平台')}。\n` + review();
         }
         if (projects && intent === 'deliver') {
             if (step !== 'draft') return '请先确认文案并选定一张草稿。\n' + progress();
             const issues = [...missingFields(), ...projects.check(data).issues];
             if (issues.length) return '交付前请处理：' + issues.join('、');
             projects.save({ dir, data, status: 'delivered' });
+            undo.length = 0;
             options.invalidate();
             options.showFile?.(path.join(dir, '海报.svg'));
             step = 'delivered';
@@ -264,43 +345,68 @@ function createDialog(write = save, options = {}) {
         }
         if (intent === 'sync' && step === 'draft') {
             if (!syncing) return '本机同步不可用。请选择风格另出一稿重试。';
-            const summary = Object.entries(fields).map(([label, [key]]) => `${label}：${data[key]}`).join('\n');
+            const summary = Object.entries(fields).map(([name, [key]]) => `${label(name)}：${data[key]}`).join('\n');
             return (synced ? '已同步画布，已更新本机海报和项目。' : '尚未收到修改，请在同步画布保存。') + '\n' + summary + '\n核对后发「确认交付」。';
         }
-        if (text === '联网找参考') return step === 'choose' && refs ? offer(true) : '请先确认文案，再发「联网找参考」。';
-        if (step === 'choose' && preferred && text === '沿用原风格') return draft(preferred, null, true);
         if (intent === 'reference') {
             if (step !== 'choose' && step !== 'draft') return progress();
             const item = items[parsed.index - 1];
             if (!item) return '没有该编号，请按参考页编号选择或回复 A/B/C。';
             return draft(item.style, item);
         }
-        if (data && intent === 'edit' && Object.keys(extract(parsed)).length > 1 && /(?:改成|改为|换成|换为|改到|修改为)/.test(text)) return edit(extract(parsed));
-        if (data) text = text.replace(/^(?:请|帮我)?把(副?标题|时间|平台|学校|行动)\s*(?:修改|改|换)(?:成|为)\s*[:：]?\s*/, '$1：');
-        const poster = /直播.*(?:海报|宣传图)/s.test(text);
-        if (poster && /(?:尺寸|规格|规范|比例|多大)(?:是?多少|是什么|要求|建议|呢)?[吗？?。！!]*$/.test(text)) return size;
-        if (/^(?:请问|请|麻烦)?(?:查|帮我查)/.test(text)) return poster ? size : await material(text) || '未找到该物料。';
-        if ((poster && /招生/.test(text) || intent === 'start' && /海报|宣传图/.test(text)) && !/^(?:修改)?(?:副?标题|学校|平台|时间|行动)[:：]/.test(text)) {
-            if (/^(?:不要|不想|别|取消|不用|先不|暂不)/.test(text)) return progress();
-            if (data && !/^(重新|新建|再做)/.test(text)) return '当前方案已保留。要另开一张，请在完整需求前加「重新，」。\n' + progress();
+        if (intent === 'cancel') return talk('取消设计');
+        if (intent === 'undo') return talk('撤回');
+        const extra = extract(parsed);
+        if (data && intent==='edit' && parsed.topic && !extra.title && !direct.test(text)) return edit({...extra,topic:parsed.topic,title:parsed.topic});
+        if (data && step==='review' && /^文案确认[，,。]/.test(text)) return review();
+        if ((intent === 'copy' && !data) || /(?:写|拟|给|来|做|需要|要).{0,12}(?:一句|邀约|邀请函|邀请语|邀请文案|短句|短信|群发文案)/.test(text) ||
+            (editingCopy && (['edit','clear','copy'].includes(intent) || /改为|改成|换成|更短|再短|精简|替换/.test(text)))) {
+            const separate=extra.school && extra.school!==active?.school;
+            priorCopy = separate ? undefined : lastCopy;
+            lastCopy = reviseCopy(text,separate ? null : active,parsed,extra);
+            return lastCopy.line;
+        }
+        if (data && parsed.topic && /(?:主题|活动名称|讲座名称)/.test(text) && !/新建|重新做|另开/.test(text)) return edit({...extra, topic:parsed.topic, title:extra.title || parsed.topic});
+        if (data && (intent === 'clear' || parsed.clear?.length)) return edit(extra,parsed.clear);
+        if (data && intent === 'edit' && !direct.test(text) && (parsed.topic || parsed.kind) && /改成|改为|换成|不是.*是|主题[:：]/.test(text)) {
+            const kind = parsed.kind || data.kind;
+            const topic = parsed.topic || (kind === 'event' ? '校园活动' : '招生直播');
+            const changed = kind !== data.kind;
+            return edit({ ...extra, kind, topic, title:extra.title || topic }, changed ? ['platform','action'] : []);
+        }
+        if (data && intent === 'edit' && !direct.test(text) && Object.keys(extra).length && !/^(重新|新建|再做)/.test(text)) return edit(extra);
+        const topic = parsed.topic || activity(text);
+        const event = parsed.kind === 'event' || (topic && !/直播/.test(text));
+        const start = intent === 'start' || poster || (topic && /做|制作|设计|海报|宣传图/.test(text));
+        if (start && !direct.test(text) && (event || parsed.kind === 'live' || /直播/.test(text))) {
+            if (data && !/^(重新|新建|再做|另做|另开)/.test(text)) return '当前方案已保留。要另开一张，请在完整需求前加「重新，」。\n' + progress();
             detach();
+            undo.length = 0;
             preferred = undefined;
-            const extra = extract(parsed);
-            data = { ...newBrief(text), ...extra };
-            const problem = validateFields(data);
-            if (problem) data = newBrief(text);
+            lastCopy = priorCopy = undefined;
+            data = { ...newBrief(text), ...extra, kind:event ? 'event' : 'live' };
+            if (event) {
+                data.topic = topic && topic !== '活动海报' ? topic : '校园活动';
+                data.title = extra.title || data.topic;
+            } else if (parsed.topic) {
+                data.topic = parsed.topic;
+                data.title = extra.title || data.topic;
+            }
+            data.subtitle = extra.subtitle || compose(data);
+            for (const key of Object.keys(data)) if (validateFields({[key]:data[key]})) delete data[key];
             step = 'review';
             text = text.replace(/^.*?(?:海报|宣传图)[\s，,；;。]*/s, '');
             if (!/^(?:学校|副?标题|时间|平台|行动|校名|直播时间|直播平台|行动引导|报名方式)\s*[:：]/.test(text)) return review();
         }
-        if (data && /^(?:修改|改)?(?:学校|副?标题|时间|平台|行动|校名|直播时间|直播平台|行动引导|报名方式)\s*[:：]/.test(text)) {
+        if (data && (direct.test(text) || /^(?:行动引导|报名方式|活动时间|主讲|面向人群)[:：]/.test(text))) {
             const updates = {};
             for (const line of text.split(/[；;\n]+|[，,\s]+(?=(?:学校|副?标题|时间|平台|行动|校名|直播时间|直播平台|行动引导|报名方式)[:：])/).filter(x => x.trim())) {
                 const match = /^(?:修改|改)?([^:：]+)[:：]\s*(.+)$/.exec(line.trim());
                 if (!match) return '未修改。请用「字段：内容」，多项用分号隔开。';
-                const label = match[1].trim().replace(/^校名$/, '学校').replace(/^直播(时间|平台)$/, '$1').replace(/^(行动引导|报名方式)$/, '行动');
-                if (!Object.hasOwn(fields, label)) return '未修改。支持学校、标题、副标题、时间、平台、行动。';
-                updates[fields[label][0]] = match[2].trim();
+                const name = match[1].trim().replace(/^校名$/, '学校').replace(/^(?:直播|活动)(时间|平台|地点)$/, '$1').replace(/^(行动引导|报名方式|参与方式)$/, '行动').replace(/^地点$/,'平台');
+                const key = /^(讲者|主讲|主讲人)$/.test(name) ? 'speaker' : /^(受众|面向人群)$/.test(name) ? 'audience' : Object.hasOwn(fields,name) && fields[name][0];
+                if (!key) return '未修改。支持学校、标题、副标题、时间、平台或地点、行动、讲者、受众。';
+                updates[key] = match[2].trim();
             }
             return edit(updates);
         }
@@ -312,10 +418,16 @@ function createDialog(write = save, options = {}) {
             if (!['choose','draft'].includes(step)) return progress();
             return draft(parsed.style);
         }
-        if (intent === 'edit' && data && Object.keys(extract(parsed)).length) return edit(extract(parsed));
-        return await material(text) || (data ? progress() : '未找到该物料。\n' + help);
+        if (intent === 'copy' && data) {
+            const title = data.kind === 'event' ? `相约${data.topic || '校园'}` : '走近校园，解答升学疑问';
+            return edit({title:extra.title || title,subtitle:extra.subtitle || compose(data)});
+        }
+        if (intent === 'edit' && data && Object.keys(extra).length) return edit(extra);
+        if (!data) return help;
+        return '想修改哪项内容？请给出字段和新内容。\n' + progress();
     }
     talk.sync = update => {
+        if (paused) throw Object.assign(Error('请先继续设计'),{code:'INVALID_DRAFT'});
         if (!projects || !syncing || step !== 'draft' || update.dir !== dir || !update.data || fs.lstatSync(dir).isSymbolicLink()) throw Error('画布已失效');
         const next = { ...data, layout: update.data.layout };
         for (const [key] of Object.values(fields)) next[key] = update.data[key];
@@ -331,6 +443,8 @@ function createDialog(write = save, options = {}) {
         atomic(path.join(dir, '海报.svg'), svg, {mode: 0o600});
         atomic(path.join(dir, '编辑.html'), editor, {mode: 0o600});
         projects.save({ dir, data: next, status: 'draft' });
+        undo.push(data);
+        if (undo.length > 25) undo.shift();
         data = next;
         synced = true;
     };

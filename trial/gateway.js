@@ -45,6 +45,7 @@ async function main() {
     const receive = createSession({
         code: await readCode(process.stdin),
         bind: ownerKey => {
+            // The live gateway never forwards model options or an evaluation callback.
             workspace = createWorkspace(path.join(__dirname, '个人项目', ownerKey), {
                 showFile(file) {
                     if (process.stdout.isTTY) console.info('在访达按 ⇧⌘G，粘贴下一行并回车打开。\n' + file);

@@ -29,6 +29,15 @@ function fixture(t) {
   return { root, dir, projects, sandbox, delivery: { dir, data: brief, status: 'delivered' } };
 }
 
+test('活动保留主题讲者受众，缺地点不以直播平台提示', t => {
+  const { projects, dir } = fixture(t);
+  const data = {...brief,kind:'event',topic:'校园开放日',speaker:'林老师',audience:'初三家长',platform:'大礼堂'};
+  const {id} = projects.save({dir,data,status:'delivered'});
+  assert.deepEqual(projects.get(id).data,data);
+  assert.deepEqual(projects.check({...data,platform:''}).issues,['请补充地点']);
+  assert.ok(!projects.check({...data,speaker:'<输入>'}).ok);
+});
+
 test('同目录更新，重启后可复用配色、参考和布局，改副本不会改历史', t => {
   const { projects, dir, root, delivery } = fixture(t);
   const { id } = projects.save({ dir, data: {}, status: 'draft' });

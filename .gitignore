@@ -1,0 +1,14 @@
+node_modules/
+data/
+.env*
+*.log
+.DS_Store
+trial/*/
+!trial/references/
+trial/references/*
+!trial/references/蓝天钟楼.jpg
+!trial/references/春日山景.jpg
+*.html
+*.pem
+*.key
+outputs/

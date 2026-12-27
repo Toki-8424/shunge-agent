@@ -1,0 +1,254 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { randomBytes } = require('node:crypto');
+const { Readable } = require('node:stream');
+const { readCode } = require('./gateway');
+const { createSession } = require('./session');
+const { createDialog, createWorkspace, save } = require('./design');
+const code = () => randomBytes(32).toString('hex');
+const request = '帮我做一张招生直播海报';
+const details = '学校：示例学校；时间：5月8日 19:00；平台：视频号；行动：搜索学校视频号';
+function fixture(reply) {
+    let time = Date.now(), seq = 0;
+    const secret = code(), sent = [], files = [];
+    const state = { sent, files, ended: false, bind: `${request} 试用#${secret}`, advance: n => time += n };
+    state.event = (text, message = {}, who = 'ou_owner', type = 'user') => ({
+        event_id: `evt_${++seq}`, sender: { sender_type: type, sender_id: { open_id: who } },
+        message: { chat_type: 'p2p', chat_id: 'oc_private', message_type: 'text', message_id: `om_${seq}`,
+            content: JSON.stringify({ text }), create_time: String(time), ...message },
+    });
+    state.send = createSession({ code: secret, now: () => time, stop: () => { state.ended = true; },
+        talk: createDialog(data => { files.push(data); return 'trial/demo'; }),
+        reply: reply || (p => { sent.push(p); }) });
+    return state;
+}
+
+test('stdin 单行、分片、无换行 EOF 均可输入，拒绝明显弱码', async () => {
+    const value = code();
+    for (const parts of [[value], [value.slice(0,4), value.slice(4), '\n'], [value + '\r\n']]) {
+        assert.ok(await readCode(Readable.from(parts)) === value);
+    }
+    for (const weak of ['', '1234', 'a'.repeat(64), '0123456789abcdef'.repeat(4)]) assert.throws(() => createSession({ code: weak }));
+});
+test('未绑定、群聊、机器人、错误后缀、过期、缺字段及非法内容均静默', async () => {
+    const f = fixture(), e = f.event;
+    for (const event of [null, {}, e(request), e('试用#' + code()), e(f.bind,{chat_type:'group'}), e(f.bind,{},'ou_bot','app'),
+        e(f.bind,{},''), e(f.bind,{chat_id:''}), e(f.bind,{message_type:'image'}), e(f.bind,{message_id:'../bad'}),
+        e(f.bind,{content:'{'}), e(f.bind,{create_time:'1000000000000'}), {...e(f.bind),event_id:''}]) await f.send(event);
+    f.advance(300001);
+    await f.send(e(f.bind));
+    assert.equal(f.sent.length,0);
+    assert.ok(f.ended);
+});
+test('并发首绑仅一次，双锁、双重去重、拒群和旧消息，只回复原消息', async () => {
+    const f = fixture(), e = f.event, first = e(f.bind);
+    await Promise.all([f.send(first), f.send(e(f.bind,{},'ou_other')), f.send(first)]);
+    for (const event of [e(f.bind), e('帮助',{chat_type:'group'}), e('帮助',{chat_id:'oc_other'}), e('帮助',{},'ou_other'),
+        e('帮助',{message_id:first.message.message_id}), {...e('帮助'),event_id:first.event_id}]) await f.send(event);
+    const stale = e('帮助');
+    f.advance(300001);
+    await f.send(stale);
+    assert.equal(f.sent.length,1);
+    const result = f.sent[0];
+    assert.deepEqual(result.path,{message_id:first.message.message_id});
+    assert.deepEqual(Object.keys(result.data).sort(),['content','msg_type']);
+    assert.match(result.data.content,/文案建议/);
+    assert.ok(!result.data.content.includes(f.bind.split('#')[1]));
+    assert.doesNotMatch(result.data.content,/ou_owner|oc_private|\/Users\//);
+    await f.send(e('结束试用'));
+    await f.send(e('帮助'));
+    assert.ok(f.ended);
+    assert.equal(f.sent.length,2);
+});
+test('失败不补发，不泄漏异常，退出仍生效', async t => {
+    const log = t.mock.method(console,'error',()=>{});
+    let count = 0;
+    const f = fixture(() => { count++; throw Error('private'); });
+    const event = f.event(f.bind);
+    await f.send(event); await f.send(event); await f.send(f.event('结束试用'));
+    assert.equal(count,2);
+    assert.equal(log.mock.callCount(),2);
+    assert.ok(log.mock.calls.every(call => !String(call.arguments).includes('private')));
+    assert.ok(f.ended);
+});
+test('实际物料库查询可插入设计过程，未确认不出稿，改稿重新确认，任何授权都不付费', async () => {
+    const f = fixture();
+    const ask = async text => { await f.send(f.event(text)); return JSON.parse(f.sent.at(-1).data.content).text; };
+    assert.match(await ask(f.bind),/1080×1920/);
+    assert.match(await ask('确认'),/还差/);
+    assert.match(await ask('查一下南门指示牌的尺寸'),/南门道路指示牌/);
+    assert.match(await ask(details),/示例学校/);
+    await ask('A');
+    assert.equal(f.files.length,0);
+    assert.match(await ask('确认'),/暖橘插画/);
+    assert.match(await ask('A'),/已停/);
+    assert.match(await ask('修改标题：新标题'),/新标题/);
+    await ask('C');
+    assert.equal(f.files.length,2);
+    await ask('确认'); await ask('B');
+    assert.equal(f.files[3].title,'新标题');
+    assert.equal(f.files[3].style,'B');
+    assert.notEqual(f.files[1].title,'新标题');
+    assert.match(await ask('授权付费生图'),/不调用付费/);
+    assert.equal(f.files.length,4);
+    assert.ok(!Object.keys(require.cache).some(key => /feishu-gateway|larksuiteoapi|llm-chat|settings\.js/.test(key)));
+});
+test('整句提取学校、时间、受众，日期待确认，不替换已有草稿', async () => {
+    const f = fixture();
+    const ask = async text => { await f.send(f.event(text)); return JSON.parse(f.sent.at(-1).data.content).text; };
+    const brief = '下周五晚上七点，示例高级中学有一场招生直播，主要面向初三学生家长，帮我做张海报。';
+    const answer = await ask(f.bind.replace(request,brief));
+    for (const item of ['示例高级中学','初三学生家长','下周五晚上七点','具体日期','平台','行动']) assert.ok(answer.includes(item));
+    await ask('平台：视频号；行动：搜索学校视频号');
+    assert.match(await ask('确认'),/相对日期/);
+    assert.equal(f.files.length,0);
+    await ask('时间：1月8日 晚上七点'); await ask('确认'); await ask('C');
+    assert.match(await ask(request),/当前方案已保留/);
+    assert.match(await ask('重新，' + request),/学校：待补充/);
+    assert.equal(f.files[1].school,'示例高级中学');
+    assert.equal(f.files[1].time,'1月8日 晚上七点');
+    assert.match(f.files[1].subtitle,/初三学生家长/);
+});
+test('尺寸规范优先，宣传图可以开新设计，未识别时逐项提示', async () => {
+    const talk = createDialog();
+    for (const text of ['招生直播海报的尺寸规范','招生直播宣传图多大？','查招生直播海报']) {
+        assert.match(await talk(text),/暂无直播海报标准/);
+    }
+    assert.match(await talk('帮我做张招生直播宣传图，信息待整理'),/还差学校、时间、平台、行动/);
+});
+test('日期、闰年、钟点均须有效，口语修改标题后重新确认', async () => {
+    const writes = [];
+    const talk = createDialog(data => { writes.push(data); return 'demo'; });
+    await talk(request); await talk(details);
+    for (const value of ['0月8日 12:00','4月31日 08:30','2027年2月29日 09:00','1900-02-29 19:00','13月9日 00:00','1月0日 14:00','1月2日 24:00','1月2日 19:60','1月2日 123:45','1月2日 晚上十三点','1月2日 二十四点','1月2日 7点60分']) {
+        await talk('时间：' + value);
+        assert.match(await talk('确认'),/有效/);
+        await talk('A');
+    }
+    assert.match(await talk('时间：2月29日 19:00'),/需带年份/);
+    await talk('确认');
+    assert.equal(writes.length,0);
+    for (const value of ['2028年2月29日 00:00','2000-02-29 23:59','5月2日 晚上七点半','5月2日 二十三点']) {
+        await talk('时间：' + value);
+        assert.match(await talk('确认'),/三款/);
+    }
+    await talk('A');
+    assert.match(await talk('把标题改成走进校园'),/标题：走进校园/);
+    await talk('B');
+    assert.equal(writes.length,5);
+    await talk('确认'); await talk('B');
+    assert.equal(writes.at(-1).title,'走进校园');
+});
+test('整句优先用解析后的校名，多个口语修改分别落入对应字段', async () => {
+    const talk = createDialog();
+    const answer = await talk('帮我做张招生直播海报，学校是示例学校，5月8日晚上七点在视频号直播，面向初三家长，行动：搜索学校视频号');
+    assert.match(answer,/学校：示例学校\n/);
+    assert.match(answer,/核对以上内容/);
+    const edits = await talk('请把标题改成走进校园，时间改成6月9日 20:00');
+    assert.match(edits,/标题：走进校园\n/);
+    assert.match(edits,/时间：6月9日 20:00\n/);
+});
+test('真实渲染输出到独立目录，无覆盖', async t => {
+    const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),'sg-test-'));
+    t.after(() => {
+        if (path.dirname(root) === path.resolve(os.tmpdir()) && /^sg-test-\w{6}$/.test(path.basename(root))) fs.rmSync(root,{recursive:true});
+    });
+    const talk = createDialog(data => save(data,root));
+    for (const text of [request,details,'确认','A','B','C']) await talk(text);
+    const dirs = fs.readdirSync(root);
+    assert.equal(dirs.length,4);
+    for (const dir of dirs) {
+        const read = name => fs.readFileSync(path.join(root,dir,name),'utf8');
+        if (dir.startsWith('参考-')) assert.ok(read('风格.svg').includes('<svg'));
+        else {
+            assert.ok(read('海报.svg').includes('示例学校'));
+            assert.ok(read('编辑.html').includes('<svg'));
+        }
+    }
+});
+
+test('只有通过私聊绑定后才创建工作区，同一人同一会话复用，换人或换会话隔离', async () => {
+    const keys = [];
+    async function bound(chat, user) {
+        const token = code();
+        const send = createSession({code:token, bind:key => { keys.push(key); return async () => '完成'; }, reply:()=>{},stop:()=>{}});
+        const event = fixture().event;
+        await send(event('历史项目'));
+        await send(event(`试用#${token}`, {chat_id:chat},user));
+    }
+    await bound('chat_a','sender_a'); await bound('chat_a','sender_a');
+    await bound('chat_a','sender_b'); await bound('chat_b','sender_a');
+    assert.equal(keys.length,4);
+    assert.ok(keys[0] === keys[1] && new Set(keys).size === 3);
+});
+
+test('本机闭环：自然补录、选参考、同步写回、交付评价、历史复用与撤销评分', async t => {
+    const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),'sg-flow-'));
+    const opened = [];
+    const work = createWorkspace(root,{showFile:file=>opened.push(file)});
+    let copy;
+    t.after(async () => {
+        await work.close(); await copy?.close();
+        if (path.dirname(root) === path.resolve(os.tmpdir()) && /^sg-flow-\w{6}$/.test(path.basename(root))) fs.rmSync(root,{recursive:true});
+    });
+    const ask = work.talk;
+    assert.match(await ask(request),/文案建议/);
+    assert.match(await ask('示例中学，5月8日晚上七点，在视频号直播，搜索学校视频号'),/核对以上内容/);
+    assert.match(await ask('确认'),/参考图.html/);
+    assert.match(await ask('选第99张参考图'),/没有该编号/);
+    assert.match(await ask('选第2张参考图'),/同步画布.html/);
+    const projects = require('./projects').createProjects(root);
+    const id = projects.list()[0].id, {dir,data} = projects.get(id);
+    assert.ok(data.palette.length === 4 && data.referenceId);
+    const entry = fs.readFileSync(path.join(dir,'同步画布.html'),'utf8');
+    const url = new URL(entry.match(/href="([^"]+)"/)[1]);
+    assert.equal(url.hostname,'127.0.0.1');
+    const post = (body, rev='1') => new Promise((resolve,reject) => {
+        const req = require('node:http').request({hostname:'127.0.0.1',port:url.port,path:url.pathname,method:'POST',agent:false,
+            headers:{Origin:url.origin,'If-Match':rev,'Content-Type':'application/json'}}, res => {res.resume(); res.on('end',()=>resolve(res.statusCode));});
+        req.on('error',reject); req.end(JSON.stringify(body));
+    });
+    assert.equal(await post({...data,time:'4月31日 19:00'}),422);
+    assert.equal(await post({...data,layout:{title:{x:0,y:950,size:80}}}),422);
+    const edit = {...data,title:'一起看校园',layout:{title:{x:1,y:1,size:78}}};
+    assert.equal(await post(edit),200);
+    assert.match(await ask('同步'),/一起看校园/);
+    assert.ok(fs.readFileSync(path.join(dir,'海报.svg'),'utf8').includes(edit.title));
+    assert.match(await ask('打5分'),/只能评价/);
+    assert.match(await ask('确认交付'),/本机已交付/);
+    assert.deepEqual(opened.map(file=>path.basename(file)),['参考图.html','同步画布.html','海报.svg']);
+    assert.ok(opened.every(file=>fs.existsSync(file)));
+    assert.equal(await post(data,'2'),409);
+    assert.match(await ask('打4分，喜欢蓝色'),/已记录评价/);
+    assert.equal(projects.get(id).rating,4);
+    await work.close();
+    copy = createWorkspace(root);
+    assert.match(await copy.talk('历史项目'),/一起看校园/);
+    assert.match(await copy.talk('复用项目 '+id),/重新核对日期/);
+    await copy.talk('确认'); await copy.talk('沿用原风格');
+    assert.equal(projects.list().length,2);
+    assert.deepEqual(projects.get(projects.list()[0].id).data,edit);
+    await copy.talk('忘记评分'); await copy.talk('进度'); await copy.talk('确认忘记评分');
+    assert.equal(projects.get(id).rating,4);
+    await copy.talk('忘记评分'); await copy.talk('确认忘记评分');
+    assert.equal(projects.get(id).rating,null);
+});
+
+test('只在确认后明确要求联网找参考才请求公共候选，调用不带作品或身份', async t => {
+    const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(),'sg-optin-'));
+    const calls = [];
+    const work = createWorkspace(root,{refs:{findReferences:async (brief, flags) => { calls.push({brief,flags}); return []; }}});
+    t.after(async () => {
+        await work.close();
+        if (path.dirname(root) === path.resolve(os.tmpdir()) && /^sg-optin-\w{6}$/.test(path.basename(root))) fs.rmSync(root,{recursive:true});
+    });
+    for (const text of [request,'联网找参考',details,'确认','不要联网找参考','联网找参考可以吗？']) await work.talk(text);
+    assert.equal(calls.length,1);
+    assert.equal(calls[0].flags.online,false);
+    await work.talk('联网找参考');
+    assert.deepEqual(calls[1],{brief:{},flags:{online:true}});
+});

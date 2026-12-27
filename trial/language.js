@@ -49,10 +49,17 @@ function extract(text, brief, context) {
   const fields = {};
   const cleared = new Set();
   const info = {fields};
+  let physical;
   const set = (key, value) => {
     if (!key || !value || uncertain.test(value) || /^(?:不要|不用|别改|不改|不是|先不|暂不|保持|还没|不需要)/u.test(value)) return;
     if (['topic','title','subtitle','time','platform'].includes(key) && (asksForValue.test(value) || /^(?:一下|下|一改|一换|再说一下|来着|弄一下|改写|重写|再来一版)$/u.test(value))) return;
     if (key === 'school' && indirect.test(value)) return;
+    if (key === 'platform' && (venue.test(value) || /^(?:线下|校内|校门|校舍)|楼\d+/.test(value))) {
+      const channel = value.match(platform)?.[0];
+      physical = value.replace(channel || '', '').replace(/^(?:线下|在|地点[：:])+/u,'').trim();
+      if (!channel) return;
+      value = channel;
+    }
     if (key === 'style') {
       const choice = value.match(/^(?:风格|方案|样式)?\s*([abc])\s*(?:款|版|风格|方案|样式)?$/i);
       if (choice) info.style = choice[1].toUpperCase();
@@ -70,12 +77,22 @@ function extract(text, brief, context) {
   let correction;
   for (const part of parts) {
     let clause = part.trim().replace(/^(?:嗯|那就|那个|麻烦你|请|麻烦)?(?:帮我|给我)?(?:把|将)?/u, '').replace(/(?:吧|哈|啦|啊|哦|呢|就好|就行)$/u, '').trim();
-    if (!clause || uncertain.test(clause) || /(?:不要|别|不用|不必|不需要|先不|暂不|不)(?:改|动|换|删|调整|修改|清空)|(?:不变|照旧|保持原样)$/u.test(clause)) continue;
+    if (!clause || uncertain.test(clause) || /(?:不要|别|不用|不必|不需要|先不|暂不|不)(?:改|动|换|删|调|修改|清空)|(?:没变|没有变|没改|不变|照旧|保持原样)(?:的|了)?$/u.test(clause)) continue;
+    if (/^(?:不在|不去|不做直播|不开播|不直播|不安排在|不放在|不要在|别在)/u.test(clause)) continue;
+    const shift = clause.match(/^(?:开播时间|直播时间|活动时间|时间|开播|直播)(?:从[^，,]{1,24}?)?(?:调整到|调到|调成|调整为|推迟到|提前到|挪到|改到|调为)\s*(.+)$/u);
+    if (shift && date.test(shift[1])) clause = '时间改到' + shift[1];
     if (/.+一点(?:儿)?$/u.test(clause) && !/(?:上午|早上|下午|中午|晚上|晚|凌晨|周[一二三四五六日]|今天|明天|后天|改成|改为|调整到|改到|定在|换到|换成|时间[：:]?|标题[：:]?)一点$/u.test(clause)) continue;
     const deletion = clause.match(remove);
     if (deletion) {
       const key = byLabel.get((deletion[1] || deletion[2]).toUpperCase());
       if (!['style','topic'].includes(key)) {
+        if (key === 'platform' && /地点|地址|场地|会场/.test(clause)) {
+          physical = undefined;
+          if ((info.kind || context.kind || brief?.kind) === 'live') {
+            cleared.add('venue');
+            continue;
+          }
+        }
         delete fields[key];
         cleared.add(key);
       }
@@ -115,7 +132,7 @@ function extract(text, brief, context) {
     const replacement=clause.match(/^(?:换|改)(?:成|为)?([\p{Script=Han}]{1,3}(?:老师|校长|教授))$/u);
     if (replacement && brief?.speaker) { set('speaker',replacement[1]); continue; }
     const topic = clause.match(eventName)?.[0];
-    if (/直播|开播/.test(clause)) info.kind = 'live';
+    if (/直播|开播/.test(clause) && !/不直播|不做直播|不是直播|不开播|不在直播/.test(clause)) info.kind = 'live';
     else if (!info.kind && (topic || /活动海报|线下活动|活动地点|举办地点|活动名称|活动主题/.test(clause))) info.kind = 'event';
     if (subject && !/^(?:副?标题|主标题)/u.test(clause)) info.topic = subject;
     if (topic && !info.topic) info.topic = topic;
@@ -154,17 +171,23 @@ function extract(text, brief, context) {
     }
     const where = clause.match(platform)?.[0];
     if (where) set('platform', where);
-    const school = clause.replace(/^(?:我们是|我是|我们|我想|我要|请|想|要|给|为|帮|(?:写|做|来|整|出)一?[张个份段条篇]|在|由|的|\s)+/u, '')
+    const school = clause.replace(/^(?:这次是|本次是|这回是|这次给|这回给|我们是|我是|我们|我想|我要|请|想|要|给|为|帮|(?:写|做|来|整|出)一?[张个份段条篇]|在|由|的|\s)+/u, '')
       .match(/^[\p{Script=Han}A-Za-z0-9·]{1,32}?(?:高级中学|中学|小学|大学|学院|书院|高中|初中|学校|幼儿园|校区)/u)?.[0];
     if (school && !/^(?:讲|谈|聊|面向|搜索|关注|招生|一个|某个|哪所)/u.test(school) && !/^(?:在|到|于)/u.test(clause)) {
       set('school', school);
       clause = clause.replace(school, '');
     }
-    const place = clause.replace(/^.*(?:在|于|到)/u,'').match(venue)?.[1];
-    if (place && !where) {
+    const place = clause.replace(/^.*(?:在|于|到)/u,'').replace(/^线下/u,'').match(venue)?.[1];
+    if (place) {
       set('platform', place);
-      if (!info.kind && !context.kind) info.kind = 'event';
+      if (!info.kind && !context.kind && !brief?.kind) info.kind = 'event';
     }
+  }
+  // Decide after parsing all clauses so the venue can precede the live-stream request.
+  if (physical) {
+    const key = (info.kind || context.kind || brief?.kind) === 'live' ? 'venue' : 'platform';
+    fields[key] = physical;
+    cleared.delete(key);
   }
   if (cleared.size) info.clear = [...cleared];
   return info;
@@ -178,6 +201,7 @@ function parse(text, brief = null, {step, kind, missing = [], lastQuestion} = {}
   if (/(?:改回|换回|切回|恢复)(?:(?:原来|之前|刚才|上一|最初|原先|以前|上次)的?(?:平台|风格|方案|版本|那版|那个)?|原样|去|的)?(?:[，,。；;]|$)/iu.test(command)) return result('clarify');
   if (/^(?:算[啦了吧]|先停[一下]*|不做了|取消)[，,。；;\s]+(?:今天|明天|这次|这张|现在|暂时|先|就|都|还是)*(?:不(?:做|弄|搞|要|用做)|取消|停下|放弃)(?:了|啦)?$/u.test(command)) return result('cancel');
   if (/出图|付费生成|生成图片|生图/u.test(command)) return result('unknown');
+  if (!/海报|别写|不要写|不用写/.test(command) && /(?:写|拟|来)一?[句条段]提醒/.test(command)) return result('copy',extract(command,brief,{kind}));
   if (/^(?:不要|别|先别|不用|先不|暂不|不想|不需要)/u.test(command) && /撤销|取消|交付|确认|查询|同步|建议|出稿|定稿|清空|删除|删掉/.test(command) && !/[，,。；;]/.test(command)) return result('unknown');
   if (/物料(?:查询|规格|规范|尺寸|标准)|(?:尺寸|多大|规格|规范|多少厘米|多少米|多宽|多高|长宽).*(?:展架|展板|海报|横幅|易拉宝|指示牌|物料)|(?:展架|展板|海报|横幅|易拉宝|指示牌|物料|背景板|门型架|道旗|桁架).*(?:尺寸|多大|规格|规范|多少厘米|多少米|多宽|多高|长宽)|^(?:查一下|查询|查查|查)?(?:物料|易拉宝|指示牌|展架|展板|横幅)$/u.test(command)) return result('material');
   if (/(?:准备|提供|需要|补充|告诉你|发你|给你)(?:些|点|一些|哪些|哪几项|点儿)?(?:啥|什么|哪些|哪几|多少)|(?:怎么|如何)(?:开始|操作|使用|做海报|制作海报)|(?:能做|会做|可以做)(?:哪些|什么|啥)/u.test(command)) return result('clarify');
@@ -209,6 +233,7 @@ function parse(text, brief = null, {step, kind, missing = [], lastQuestion} = {}
   if (style) return result('style', {style: style[1].toUpperCase()});
   if (command === '随便聊聊') return result('unknown');
   const info = extract(s, brief, {kind});
+  const mode = info.kind || kind || brief?.kind;
   const hasFields = Object.keys(info.fields).length > 0;
   if (!hasFields && !info.topic && info.clear) return result('clear', info);
   if (!hasFields && !info.topic && info.style) return result('style', info);
@@ -218,6 +243,7 @@ function parse(text, brief = null, {step, kind, missing = [], lastQuestion} = {}
   if (/^(?:主标题|标题|副标题|主题|时间地点|地点|时间)(?:是|叫|改成|换成)?(?:啥|什么|哪|谁|怎么|再说|再讲|再发|告诉我|重复|看下|看看|提醒|给我看|你来|帮我|换个|改一下|那个|这个|刚才的|之前的)/u.test(command)) return result('clarify');
   // Only short, unambiguous replies may fill a pending field. Never guess a slot in a draft.
   const slot = lastQuestion || (missing.length === 1 && missing[0]);
+  if (mode === 'live' && slot === 'platform' && (venue.test(command) || /线下|现场|校内|会场|校门|校舍|楼\d+/.test(command))) return result('clarify');
   const reply = clean(command.replace(/^(?:是|就用|改成|换成|在|叫)/u, ''));
   const vague = uncertain.test(reply) || /^(?:改一下|改改|换一下|换一个|重来|调整一下|再改改|不对|修改|不行|重新来|改一改|好看点|高级点|随便|等等|等一下|再想想|你看着办|还没想好|暂时|不好|不满意|不太对|不确定|这个|那个|再来一版|先等等|先这样|再说|帮帮我|有点|想改|我要改|想换|不太好)/u.test(reply);
   if (vague || indirect.test(reply) || /一点|(?:高级|好看|简洁|好|亮|大|小|年轻|活泼|清爽|漂亮|专业|精致|清新|明亮|清楚)点/.test(reply)) return result('clarify');

@@ -2,6 +2,11 @@
 const test=require('node:test');
 const assert=require('node:assert/strict');
 const {createGallery,compare}=require('./visual-advisor');
+test('长标题换行不让间隔号落在下一行开头',()=>{
+ const svg=require('./art').renderDraft({title:'机器人实验室·入学答疑',style:'A'});
+ assert.match(svg,/机器人实验室·/);
+ assert.doesNotMatch(svg,/>·入学答疑/);
+});
 test('选图中的否定、询问和取消都不出稿',async()=>{
  let writes=0;
  const ask=require('./design').createDialog(()=>{writes++;return 'test'},{synthetic:true,refs:require('./references')});

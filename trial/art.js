@@ -42,7 +42,7 @@ function layout(value, limit, width, size, headline, words) {
     const cost=i=>{
       const left=chars.slice(0,i).join(''), right=chars.slice(i).join('');
       const broken=words.some(w=>text.includes(w) && Array.from(w).some((_,j)=>j && left.endsWith(w.slice(0,j)) && right.startsWith(w.slice(j))));
-      return Math.abs(i-split)+(broken?8:0)+(/^[，。！？：、）】]/.test(right)?8:0);
+      return Math.abs(i-split)+(broken?8:0)+(/^[·，。！？：、）】]/.test(right)?12:0);
     };
     split=[split,split-1,split+1,split-2,split+2].sort((a,b)=>cost(a)-cost(b))[0];
   }

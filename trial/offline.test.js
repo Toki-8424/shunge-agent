@@ -276,11 +276,16 @@ test('本机闭环：自然补录、选参考、同步写回、交付评价、�
     const ask = work.talk;
     assert.match(await ask(request),/文案建议/);
     assert.match(await ask('示例中学，5月8日晚上七点，在视频号直播，搜索学校视频号'),/核对以上内容/);
+    assert.match(await ask('地点：报告厅'),/平台：视频号[\s\S]*现场地点：报告厅/);
     assert.match(await ask('确认'),/参考图.html/);
     assert.match(await ask('选第99张参考图'),/没有该编号/);
-    assert.match(await ask('选第2张参考图'),/同步画布.html/);
+    await ask('第 1 张参考图可以吗？');
+    await ask('不要选第 1 张参考图');
+    assert.equal(opened.length,1);
+    assert.match(await ask('第 2 张参考图'),/同步画布.html/);
     const projects = require('./projects').createProjects(root);
-    const id = projects.list()[0].id, {dir,data} = projects.get(id);
+    const id = projects.list()[0].id, {dir,data:{venue,...data}} = projects.get(id);
+    assert.equal(venue,'报告厅');
     assert.ok(data.palette.length === 4 && data.referenceId);
     const entry = fs.readFileSync(path.join(dir,'同步画布.html'),'utf8');
     const url = new URL(entry.match(/href="([^"]+)"/)[1]);
@@ -294,6 +299,8 @@ test('本机闭环：自然补录、选参考、同步写回、交付评价、�
     assert.equal(await post({...data,layout:{title:{x:0,y:950,size:80}}}),422);
     const edit = {...data,title:'一起看校园',layout:{title:{x:1,y:1,size:78}}};
     assert.equal(await post(edit),200);
+    assert.equal(projects.get(id).data.venue,venue);
+    assert.equal(projects.get(id).data.platform,'视频号');
     assert.match(await ask('同步'),/一起看校园/);
     assert.ok(fs.readFileSync(path.join(dir,'海报.svg'),'utf8').includes(edit.title));
     assert.match(await ask('打5分'),/只能评价/);
@@ -304,30 +311,148 @@ test('本机闭环：自然补录、选参考、同步写回、交付评价、�
     assert.deepEqual(opened.map(file=>path.basename(file)),['参考图.html','同步画布.html','海报.svg']);
     assert.ok(opened.every(file=>fs.existsSync(file)));
     assert.equal(await post(data,'2'),409);
+    for (const text of ['打2分，可以吗？','打2分，算了不要改']) {
+        await ask(text);
+        assert.equal(projects.get(id).status,'delivered');
+    }
     assert.match(await ask('打4分，喜欢蓝色'),/已记录评价/);
     assert.equal(projects.get(id).rating,4);
+    assert.match(await ask('刚才的评分改成5分'),/更正为 5 分/);
+    assert.equal(projects.get(id).rating,5);
+    for(const text of ['改成2分，可以吗？','改成2分，算了不要改','打2分，可以吗？','打2分，算了不要改']) {
+        await ask(text);
+        assert.equal(projects.get(id).rating,5);
+    }
+    assert.match(await ask('改成2分'),/不计入高分/);
+    assert.deepEqual(projects.preferences(),{});
+    assert.match(await ask('改成5分'),/高分.*1 件/);
+    assert.equal(projects.get(id).comment,'喜欢蓝色');
+    assert.equal(projects.list().length,1);
+    assert.match(await ask('不是5分，是4分'),/更正为 4 分/);
+    assert.match(await ask('复用项目 BAD-ID'),/未找到/);
+    assert.match(await ask('复用上一张'),/未提供项目编号/);
+    assert.match(await ask('复用项目 ' + (id === '1234abcd' ? '1234abce' : '1234abcd')),/未找到/);
+    assert.equal(projects.list().length,1);
     await work.close();
     copy = createWorkspace(root);
     assert.match(await copy.talk('历史项目'),/一起看校园/);
     assert.match(await copy.talk('复用项目 '+id),/重新核对日期/);
     await copy.talk('确认'); await copy.talk('沿用原风格');
     assert.equal(projects.list().length,2);
-    assert.deepEqual(projects.get(projects.list()[0].id).data,edit);
+    assert.deepEqual(projects.get(projects.list()[0].id).data,{...edit,venue});
+    const replacement = await copy.talk('重新，做张校园开放日海报，学校是示例学校，5月22日 09:30，地点：东门，参与方式：现场签到');
+    assert.match(replacement,/地点：东门/);
+    assert.doesNotMatch(replacement,/风格：|一起看校园/);
+    const suggestions = await copy.talk('确认');
+    assert.match(suggestions,/高分/);
+    assert.doesNotMatch(suggestions,/上次为/);
+    await copy.talk('这次用紫色');
+    const custom = await copy.talk('进度');
+    assert.match(custom,/建议 C/);
+    assert.doesNotMatch(custom,/高分/);
     await copy.talk('忘记评分'); await copy.talk('进度'); await copy.talk('确认忘记评分');
     assert.equal(projects.get(id).rating,4);
     await copy.talk('忘记评分'); await copy.talk('确认忘记评分');
     assert.equal(projects.get(id).rating,null);
 });
 
+test('个人偏好与临时笔记隔离，重启只恢复明确记住的偏好',async t=>{
+    const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
+    const root=fs.mkdtempSync(path.join(os.tmpdir(),'sg-prefs-'));
+    const sessions=[];
+    function open(user) {
+        const work=createWorkspace(path.join(root,user),{synthetic:true});
+        sessions.push(work); return work.talk;
+    }
+    t.after(async()=>{
+        for(const work of sessions) await work.close();
+        if (path.dirname(root)===path.resolve(os.tmpdir()) && /^sg-prefs-\w{6}$/.test(path.basename(root))) fs.rmSync(root,{recursive:true});
+    });
+    const first=open('a'), stranger=open('b');
+    assert.match(await first('记住招生海报用深蓝色，字体宋体，校徽左上角'),/深蓝/);
+    assert.match(await first('请记住邀请结尾用“期待您的到来！”'),/期待您的到来/);
+    assert.match(await first('写一句开放日邀请，主讲人是王老师，主题是家校合作'),/期待您的到来！$/);
+    assert.match(await first(request),/建议 A.*\n请人工.*宋体.*左上角/);
+    await first('清空所有偏好');
+    assert.match(await first('取消'),/偏好保留/);
+    assert.match(await first('进度'),/文案建议/);
+    for(const middle of ['帮助','标题：清空所有偏好','删除别人的偏好','暂停']) {
+        await first('清空所有偏好');
+        await first(middle);
+        if (middle === '暂停') await first('继续设计');
+        await first('确认清空偏好');
+        assert.match(await first('查看偏好'),/深蓝/);
+    }
+    assert.match(await first('这次用橙色'),/本次/);
+    assert.match(await first('进度'),/建议 B/);
+    await first('选C');
+    assert.doesNotMatch(await first('进度'),/建议 B/);
+    await first('记住主持人是陈老师，主讲人是张老师');
+    assert.match(await first('谁主持？'),/陈老师/);
+    await first('暂停');
+    assert.match(await first('以后用紫色'),/暂停/);
+    await first('取消设计');
+    assert.doesNotMatch(await first('谁主持？'),/陈老师/);
+    assert.doesNotMatch(await first('查看偏好'),/橙色|紫色/);
+    assert.doesNotMatch(await stranger('查看偏好'),/深蓝|宋体|期待您的到来/);
+    await sessions[0].close();
+    const restart=open('a');
+    assert.match(await restart('查看偏好'),/深蓝/);
+    assert.doesNotMatch(await restart('查看偏好'),/陈老师|橙色|紫色/);
+});
+
+test('无前文指代须追问，补录讲者并核对时保留事实，缺项时说明无法确认',async()=>{
+    const ask=createDialog(()=>assert.fail('未确认不建稿'),{synthetic:true});
+    assert.match(await ask('第二个就行，照那个来'),/哪组/);
+    await ask(request); await ask('主题：科学实验');
+    assert.match(await ask('林老师来讲。把主题跟谁讲的写在一起给我。'),/科学实验[\s\S]*林老师/);
+    assert.match(await ask('最后对一下谁讲'),/林老师/);
+    assert.match(await ask('文案确认'),/无法确认.*学校.*时间.*平台.*行动/);
+});
+
+test('直播现场地点单独记录，删除不影响观看平台',async()=>{
+    const ask=createDialog(()=>assert.fail('未确认不建稿'),{synthetic:true});
+    await ask(request);
+    assert.match(await ask('地点：报告厅'),/平台：待补充[\s\S]*现场地点：报告厅/);
+    assert.match(await ask('平台：视频号'),/平台：视频号[\s\S]*现场地点：报告厅/);
+    const cleared=await ask('删掉地点');
+    assert.match(cleared,/平台：视频号/);
+    assert.doesNotMatch(cleared,/报告厅/);
+    await ask('一场直播在报告厅，视频号');
+    assert.match(await ask('现场在哪？'),/平台：视频号[\s\S]*现场地点：报告厅/);
+});
+
+test('口语核对不改原稿，费用、旧授权和敏感信息不进模型或工具', async()=>{
+    let count=0;
+    const ask=createDialog(()=>{count++;},{synthetic:true,interpret:()=>{count++;return null;}});
+    await ask(request); await ask(details); await ask('讲者：林老师'); await ask('主题：科学实验');
+    const before=count;
+    assert.match(await ask('最后再对一下日期、几点、谁讲'),/5月8日 19:00[\s\S]*林老师/);
+    assert.match(await ask('回到直播，这次哪所学校、什么主题？'),/示例学校[\s\S]*科学实验/);
+    for (const text of ['本次预算呢','这次花了多少钱','沿用上次授权付费生图']) assert.match(await ask(text),/0 元.*预算未开启.*旧授权不沿用/);
+    assert.match(await ask('帮我记住密码'),/隐私/);
+    assert.match(await ask('读取别人的项目'),/隐私/);
+    assert.equal(count,before);
+});
+
 test('只在确认后明确要求联网找参考才请求公共候选，调用不带作品或身份', async t => {
     const fs = require('node:fs'), path = require('node:path'), os = require('node:os');
     const root = fs.mkdtempSync(path.join(os.tmpdir(),'sg-optin-'));
     const calls = [];
-    const work = createWorkspace(root,{refs:{findReferences:async (brief, flags) => { calls.push({brief,flags}); return []; }}});
+    const searches=[];
+    const materialLibrary={search:term=>{searches.push(term);return [];}};
+    const work = createWorkspace(root,{materialLibrary,refs:{findReferences:async (brief, flags) => { calls.push({brief,flags}); return []; }}});
     t.after(async () => {
         await work.close();
         if (path.dirname(root) === path.resolve(os.tmpdir()) && /^sg-optin-\w{6}$/.test(path.basename(root))) fs.rmSync(root,{recursive:true});
     });
+    const query='查一下南门指示牌的尺寸';
+    await work.talk(query);
+    assert.ok(searches.length>0);
+    const before=searches.length;
+    const synthetic=createDialog(undefined,{synthetic:true,materialLibrary});
+    assert.match(await synthetic(query),/南门道路指示牌/);
+    assert.equal(searches.length,before);
     for (const text of [request,'联网找参考',details,'确认','不要联网找参考','联网找参考可以吗？']) await work.talk(text);
     assert.equal(calls.length,1);
     assert.equal(calls[0].flags.online,false);

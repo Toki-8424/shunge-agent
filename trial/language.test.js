@@ -190,3 +190,29 @@ test('独立风格修订、撤掉前半句的选择及不明确的换回', () =>
   assert.deepEqual(parse('主标题改成“别用A用B”，平台换回视频号',brief),{intent:'edit',fields:{title:'别用A用B',platform:'视频号'}});
   assert.deepEqual(parse('标题改成“换回原来的B”',brief),{intent:'edit',fields:{title:'换回原来的B'}});
 });
+
+test('开播调时只返回新时刻，不把没变和校名前缀写入简报', () => {
+  const live = {kind:'live',step:'review'};
+  for (const s of ['开播调到晚上八点半','开播时间调到晚上八点半','把开播时间从七点调到晚上八点半','日期没变，开播调到晚上八点半','开播调到晚上八点半，日期没变']) {
+    assert.deepEqual(parse(s,brief,live).fields,{time:'晚上八点半'},s);
+  }
+  assert.deepEqual(parse('这次是星云小学，开播调到晚上八点半',brief,live).fields,{school:'星云小学',time:'晚上八点半'});
+  for (const s of ['日期没变','别把开播调到晚上八点半','开播不要调到晚上八点半','开播时间不调整','直播时间别调到明天']) assert.deepEqual(parse(s,brief,live).fields,{},s);
+});
+
+test('实体场地不覆盖直播平台，线下活动仍可记录地点', () => {
+  const live = {kind:'live',step:'review',lastQuestion:'platform'};
+  for (const [s,venue] of [['线下报告厅','报告厅'],['学校报告厅','学校报告厅'],['直播平台是线下报告厅','报告厅'],['地点在学校礼堂','学校礼堂'],['直播改到报告厅','报告厅'],['在操场','操场'],['地点：报告厅','报告厅']]) {
+    assert.deepEqual(parse(s,brief,live).fields,{venue},s);
+  }
+  assert.deepEqual(parse('东楼302',brief,live),{intent:'clarify',fields:{}});
+  assert.deepEqual(parse('不在报告厅，视频号',brief,live).fields,{platform:'视频号'});
+  assert.deepEqual(parse('明晚八点在报告厅直播',brief,live).fields,{time:'明晚八点',venue:'报告厅'});
+  assert.deepEqual(parse('一场直播在报告厅，视频号').fields,{venue:'报告厅',platform:'视频号'});
+  assert.deepEqual(parse('视频号，直播地点在报告厅',brief,live).fields,{venue:'报告厅',platform:'视频号'});
+  assert.deepEqual(parse('删掉地点',brief,live),{intent:'clear',fields:{},clear:['venue']});
+  assert.deepEqual(parse('地点在学校礼堂',brief,{kind:'event'}).fields,{platform:'学校礼堂'});
+  assert.deepEqual(parse('不是直播，是校园开放日，线下报告厅',brief,live),{intent:'edit',kind:'event',topic:'校园开放日',fields:{platform:'报告厅'}});
+  assert.deepEqual(parse('星云中学校园开放日，周六上午九点，地点在图书馆报告厅，扫码报名').fields,
+    {school:'星云中学',time:'周六上午九点',platform:'图书馆报告厅',action:'扫码报名'});
+});

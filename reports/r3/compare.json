@@ -1,0 +1,100 @@
+{
+  "maxTokens": [
+    4096,
+    8192,
+    8192,
+    4096
+  ],
+  "leftToRight": [
+    {
+      "group": "B",
+      "model": "zcode/GLM-5.3-Flash",
+      "ms": 19649,
+      "usage": {
+        "input": 384,
+        "output": 2100,
+        "total": 2484
+      },
+      "data": {
+        "school": "青芽示例学校",
+        "time": "6月9日 19:00",
+        "platform": "视频号",
+        "action": "搜索学校视频号",
+        "title": "机器人实验室·入学答疑",
+        "subtitle": "6月9日19:00视频号直播 搜索学校视频号",
+        "style": "A"
+      },
+      "reason": "延续参考图蓝白校舍色系，与学校视觉统一；蓝白对比度高、清爽易读，家长三秒即可抓住直播主题、时间与参与方式。",
+      "issues": []
+    },
+    {
+      "group": "D",
+      "model": "zcode/GLM-5.3-Flash",
+      "ms": 25974,
+      "usage": {
+        "input": 807,
+        "output": 1850,
+        "total": 2657
+      },
+      "data": {
+        "school": "青芽示例学校",
+        "time": "6月9日 19:00",
+        "platform": "视频号",
+        "action": "搜索学校视频号",
+        "title": "走进机器人实验室",
+        "subtitle": "小学机器人课程介绍与入学答疑",
+        "style": "C"
+      },
+      "reason": "深紫科技风呼应机器人主题，契合您确认的深紫偏好；参考样稿深底留白，标题左置浅字，缩至群聊小图仍可读。参考仅作风格，非活动实景。",
+      "issues": []
+    },
+    {
+      "group": "C",
+      "model": "zcode/GLM-5.3-Flash",
+      "ms": 66620,
+      "usage": {
+        "input": 748,
+        "output": 4368,
+        "total": 5116
+      },
+      "data": {
+        "school": "青芽示例学校",
+        "time": "6月9日 19:00",
+        "platform": "视频号",
+        "action": "搜索学校视频号",
+        "title": "机器人实验室课程·入学答疑",
+        "subtitle": "6月9日19:00视频号直播·搜索学校视频号",
+        "style": "C"
+      },
+      "reason": "机器人实验室主题契合深紫科技感；深底浅字在聊天小图预览中对比更强，左侧留白适合左对齐主标题，时间与搜索指引成组。参考素材仅为风格观察，非活动实景。",
+      "issues": []
+    },
+    {
+      "group": "A",
+      "model": "zcode/GLM-5.3-Flash",
+      "ms": 22825,
+      "usage": {
+        "input": 353,
+        "output": 2573,
+        "total": 2926
+      },
+      "data": {
+        "school": "青芽示例学校",
+        "time": "6月9日 19:00",
+        "platform": "视频号",
+        "action": "搜索学校视频号",
+        "title": "机器人实验室课程·入学答疑",
+        "subtitle": "6月9日19:00·搜索青芽示例学校视频号",
+        "style": "C"
+      },
+      "reason": "机器人主题与深紫科技风高度契合，深色底能让直播时间与搜索视频号的行动指引更醒目，信息层级清晰，适合手机竖屏快速阅读。",
+      "issues": []
+    }
+  ],
+  "firstAttemptC": {
+    "input": 748,
+    "output": 4096,
+    "ms": 54646,
+    "usable": false
+  }
+}

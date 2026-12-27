@@ -39,6 +39,11 @@ function createGallery(refs, synthetic) {
             `主色 ${preview.palette[0]}。只借鉴色彩和构图，不复制原图。`,preview.analysis?.limitation].filter(Boolean).join('\n');
     }
     async function browse(text) {
+        if (/(?:参考|图|素材|海报|案例)/.test(text) && /来源|出处|版权|许可|商用|授权|照搬|直接用|原图|谁的|哪来的/.test(text) && !/^(?:确认|授权)/.test(text)) {
+            const index=text.match(/第([1-9一二三四五六七八九])张/)?.[1];
+            const entry=index?items[(Number(index)||'零一二三四五六七八九'.indexOf(index))-1]:chosen;
+            return (entry?`「${entry.label}」标注来源为${entry.source||'未知'}。`:'请先指定参考图编号。')+'来源标注不代表已获商用授权。只参考构图和配色，不直接复制原图。发布前请核验作者、许可范围、署名要求和肖像权。';
+        }
         if (!refs || /联网|网上|外网|网络搜索|记住我的|记下我的|记住我|偏好|以后都|以后默认|忘记|长期记住|下次默认/.test(text)) return null;
         if (/^(?:取消|撤销|清空)(?:刚才的?)?(?:选择|选图|参考图?选择|已选参考图?)[，,。\s]*.*换(?:一)?批/.test(text)) chosen = undefined;
         if (/^(?:请|帮我)?(?:先)?(?:取消|清空|清除|撤销|撤回|放弃|去掉)(?:刚才的?|上次的?|当前的?|已选的?)?(?:参考图?选择|选图|选择|已选参考图?|参考图?|选中的?参考图?)(?:吧|了)?[。！!]*$|^(?:这张|这幅)(?:参考图?)?不要了$/.test(text)) {
@@ -61,7 +66,7 @@ function createGallery(refs, synthetic) {
         const options={synthetic,online:false,limit:4,offset:0,excludeIds:next ? [...seen] : []};
         let result = await refs.findReferences({query:filter},options);
         let close='';
-        if (!result.length && !exactName && !/精确|同名|文件名|完全匹配/.test(filter)) {
+        if (!result.length && !exactName && !/精确|同名|文件名|完全匹配|走廊|食堂|宿舍|泳池|游泳馆|校长|实拍|原片|真实照片/.test(filter)) {
             const parts=filter.split(/[，,。；;！!？?]/);
             const exclude=parts.filter(s=>/不要|不含|不想要|排除|别给|去掉|不带|别用/.test(s));
             const positive=parts.filter(s=>!exclude.includes(s)).join('');
@@ -95,6 +100,11 @@ function compare(text) {
 }
 
 function practical(text) {
+    if (/家长|学生|孩子|长辈|老人/.test(text) && /推荐|哪款|哪种|选什么|什么风格|选哪|哪套|为什么|哪个风格/.test(text) && !/校训/.test(text)) {
+        if (/机器人|科技|编程/.test(text)) return '推荐 C 深紫科技风，用机器人或实验器材说明课程内容。给家长看的时间和参与入口用大字高对比，手机缩略图上复查。';
+        if (/亲子|幼儿|低年级/.test(text)) return '推荐 B 暖色插画，亲子同行更容易让家长看懂活动内容。时间、地点和报名方式要比装饰醒目。';
+        return '推荐 A 蓝白简约风。家长在手机上扫读时，清楚的层级比装饰更重要。先放大主题与时间，保留参与入口，再用真机预览。';
+    }
     if (/太挤|长段|[百千]字/.test(text)) return '把长段介绍精简成一句核心卖点，保留活动名、时间和参与入口。详情移到配文或单独的第二张图，别缩小字号硬塞。';
     if (/校训|口号|标语/.test(text) && /开播|时间|日期|几点/.test(text)) return '优先保留开播时间，和主标题放在同一视线范围；校训缩成页脚一行或移到群消息里。缩到家长群小图再看，确保不点开也能读出时间。';
     if (/白字|白色字|白色文字|白标题|字是白/.test(text) && /浅|白底|淡色|看不清/.test(text)) return '保留浅色底，把白字换成深蓝或深灰；若必须用白字，只在文字后加深色实底条，检查最浅处的对比度。';
@@ -107,7 +117,7 @@ function practical(text) {
 function designAdvice(text, data, check = () => []) {
     if (/准备哪些|要准备什么|需要哪些信息|要提供什么/.test(text)) return null;
     const opening = compare(text) || practical(text);
-    const review = /自审|自检|检查(?:一下|下)?(?:这|我|海报|草稿|版式|设计|作品)|审稿|审一下|帮我审|交付前|检查清单|验收|体检|排查|哪里(?:有问题|需要改)/.test(text);
+    const review = /自审|自检|检查(?:一下|下)?(?:这|我|海报|草稿|版式|设计|作品)|审稿|审一下|帮我审|交付前|检查清单|验收|体检|排查|哪里(?:有问题|需要改)/.test(text) || (data && /检查|核查|有没有.{0,8}(?:重叠|遮挡|越界|错字|漏字)/.test(text));
     const visual = /海报|画面|视觉|配色|颜色|色彩|色调|对比度|饱和度|字体|字号|字重|字距|行距|版式|排版|留白|构图|元素|层级|风格|二维码|图标|标志|logo|品牌|版权|设计|可读性|印刷|出血|分辨率|对齐|标题太|字太|太挤|太花|裁切|照片|图文|背景|主色|素材授权|可商用/i.test(text);
     if (!opening && !review && !(visual && /怎么|如何|为何|为什么|哪些|什么|哪种|有没有|好不好|适合|建议|咨询|讲讲|讲解|原则|技巧|要点|注意|能否|能不能|应该|教我|分析|看不清|太挤|太花|不够|太小|太大|看不懂|显得|好看|[?？]|吗$/.test(text))) return null;
     if (/尺寸规范|物料规范|(?:查|想知道).{0,6}尺寸|标题怎么写|文案怎么写/.test(text)) return null;
@@ -118,5 +128,5 @@ function designAdvice(text, data, check = () => []) {
     const audit = review ? [data ? issues.length ? `待处理：${issues.join('、')}` : data.style ? '自检未发现缺项、时间格式错误、明显越界、重叠或文字对比度风险。' : '已核对当前字段。选择风格出稿后才能检查文字排版。' : '还没有草稿，以下是交付前检查清单。', manual].join('\n') : '';
     return [opening,context,advice,audit].filter(Boolean).join('\n');
 }
-const manual = '请人工核对校名、讲者、时间与报名方式的真实性，检查图片与字体授权、品牌规范，并在手机上预览文字、实扫二维码。';
+const manual = '请人工核对校名、讲者、时间与报名方式的真实性，检查图片与字体授权、品牌规范，并在手机上预览文字、实扫二维码。手动上传的照片内容、遮挡和肖像许可无法自动验证。';
 module.exports = { createGallery, selectIndex, designAdvice, compare, manual };

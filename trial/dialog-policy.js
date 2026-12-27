@@ -80,6 +80,13 @@ function copyLine(text, brief, suggestion) {
     const stage=text.match(/幼升小|小升初|初升高|高考|中考/)?.[0];
     if (stage && !brief.topic) brief.topic=stage+(/报名/.test(text)?'怎么报名？':/答疑/.test(text)?'答疑':'招生直播');
     if (!brief.action && /点预约|点击预约/.test(text)) brief.action='点击预约';
+    if (!brief.topic && /招生预告|招生邀请/.test(text)) brief.topic='招生说明';
+    if (/提醒/.test(text) && /直播/.test(text) && !/不要|不提|不写|不限|别写|未定|没定/.test(text)) {
+        const quota=text.match(/(?:限|共|只有|仅有)([一二两三四五六七八九十百千零\d]+个?名额)/)?.[1];
+        const period=text.match(/上午|下午|中午|晚上|早上/)?.[0];
+        if (period && /^[零一二两三四五六七八九十\d]+点/.test(brief.time)) brief.time=period+brief.time;
+        if (quota && brief.time && !brief.limit && !brief.speaker && !brief.action) return `${brief.school||''}直播提醒：${brief.time}开播，仅限${quota}。`;
+    }
     const {school,speaker,audience,time,platform,action} = brief;
     const topic = brief.topic || brief.title || (brief.kind === 'live' ? '招生直播' : '校园活动');
     const who = audience ? `邀请${audience}` : '诚邀您';

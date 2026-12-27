@@ -4,10 +4,15 @@
 
 ```sh
 node bench/run.js r1
+node bench/run.js r2
+node bench/run.js r3
+node bench/flow.js
+node bench/repeat.js
+node bench/privacy.js
 node bench/chat.js
 ```
 
-第一条默认断开外部参考和模型。第二条启动隔离的本机对话，输入 `/exit` 退出。请使用干净的公开副本，避免将自己的素材、物料库和对话放入测试报告。
+前三条分别测三轮场景。后面三条验证画布回写、20 次交付后重启复用和偏好隔离。最后一条启动隔离的本机对话，输入 `/exit` 退出。默认不请求外部参考和模型。请使用干净的公开副本，避免将自己的素材、物料库和对话放入测试报告。
 
 ## 可选模型验证
 
@@ -16,7 +21,10 @@ node bench/chat.js
 ```sh
 node bench/chat.js --glm-synthetic
 node bench/run.js r1 --glm-synthetic
+node bench/compare.js A --glm-synthetic
 ```
+
+单题模型比较每次仅运行指定组。A 为基础简报，B 加职业说明，C 加知识与检索，D 加虚构偏好、样稿校验和避免重复的文字要求。四组同一张原创图。输出保存在 `outputs/`，已存在会停止。默认最多 4096 输出 token，追加 `--extended` 改为 8192 并单独存放。每次运行均可能消耗订阅额度，失败也可能计量。比较时注明重试与条件变化。
 
 ## 复测与评分
 

@@ -36,9 +36,14 @@ async function interpretTurn(text, data, state, local, interpret) {
             if (typeof value === 'string' && value.trim() && !forbidden.test(value) && !/[<>\p{Cc}]/u.test(value) &&
                 (reply.intent === 'copy' || !data) && Array.from(value).length <= (key === 'title' ? 20 : 30)) fields[key] = value;
         }
-        const intent = reply.intent;
+        // A request for draft copy often includes answers to the outstanding questions.
+        const filling=data && local.intent==='edit' && Object.keys(local.fields).some(k=>!['title','subtitle'].includes(k));
+        const intent = filling && reply.intent==='copy' ? 'edit' : local.intent==='copy' && reply.intent==='start' ? 'copy' : reply.intent;
+        if (local.fields.school && fields.school?.endsWith(local.fields.school) && /^(?:一?张|做|写|为|给|帮)/.test(fields.school.slice(0,-local.fields.school.length))) fields.school=local.fields.school;
         const kind = ['event','live'].includes(reply.kind) ? reply.kind : local.kind;
-        const topic = typeof reply.topic === 'string' && text.includes(reply.topic) && !forbidden.test(reply.topic) ? reply.topic : local.topic;
+        const generic=/^(?:招生|直播|招生直播|活动|海报)$/;
+        const topic = typeof reply.topic === 'string' && text.includes(reply.topic) && !forbidden.test(reply.topic) && !generic.test(reply.topic) ? reply.topic : local.topic;
+        if (topic && generic.test(fields.title)) delete fields.title;
         return { ...local, intent, kind, topic, suggested: reply.intent === 'copy' && !!reply.suggestion, fields: { ...local.fields, ...fields } };
     } catch {
         return local;
@@ -78,11 +83,11 @@ function copyLine(text, brief, suggestion) {
     const {school,speaker,audience,time,platform,action} = brief;
     const topic = brief.topic || brief.title || (brief.kind === 'live' ? '招生直播' : '校园活动');
     const who = audience ? `邀请${audience}` : '诚邀您';
-    const when = time ? `于${time}` : '';
+    const when = time && time!=='待定' ? `于${time}` : '';
     const where = platform ? `在${platform}` : '';
     const what = speaker ? `听${speaker}分享「${topic}」` : `参加「${topic}」`;
     const candidate = suggestion && [speaker,brief.topic,action,school,time,platform,audience].filter(Boolean).every(value=>suggestion.includes(value));
-    const line = candidate ? suggestion : `${school || ''}${who}${when}${where}${what}${action ? `，${action}` : ''}。`;
+    const line = candidate ? suggestion : `${school || ''}${who}${when}${where}${what}${time==='待定'?'，时间待定':''}${action ? `，${action}` : ''}。`;
     const max = brief.limit;
     if (!max || Array.from(line).length <= max) return line;
     const short = [speaker && `${speaker}主讲`, topic, action].filter(Boolean).join('，');

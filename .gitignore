@@ -8,6 +8,12 @@ trial/*/
 trial/references/*
 !trial/references/蓝天钟楼.jpg
 !trial/references/春日山景.jpg
+!trial/references/亲子共读.jpg
+!trial/references/几何图书馆.jpg
+!trial/references/晴空校园.jpg
+!trial/references/松林湖光.jpg
+!trial/references/荧光实验室.jpg
+!trial/references/追风跑道.jpg
 *.html
 *.pem
 *.key

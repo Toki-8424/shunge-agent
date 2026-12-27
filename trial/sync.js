@@ -8,12 +8,21 @@ const { renderEditor } = require('./art');
 
 const fields = ['school', 'title', 'subtitle', 'time', 'platform', 'action'];
 const metadata = ['topic', 'speaker', 'audience'];
-const keys = [...fields, ...metadata, 'kind', 'style', 'referenceId', 'palette', 'layout'];
+const locked = [...metadata, 'palette', 'referenceAnalysis'];
+const keys = [...fields, ...locked, 'kind', 'style', 'referenceId', 'layout'];
 const record = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const within = (n, low, high) => Number.isInteger(n) && n >= low && n <= high;
+function validAnalysis(value) {
+    return record(value) && Object.keys(value).length === 10 &&
+        ['focusX','focusY','lightRatio','darkRatio','spaceRatio'].every(k =>
+            Number.isFinite(value[k]) && value[k] >= 0 && value[k] <= 1) &&
+        ['top','bottom','left','right'].includes(value.space) && ['center','left','right'].includes(value.layout) &&
+        ['summary','advice','limitation'].every(k => typeof value[k] === 'string' && value[k].length <= 512 && !/[\x00-\x1f\x7f]/.test(value[k]));
+}
 function valid(data) {
     if (!record(data) || Object.keys(data).some(k => !keys.includes(k)) || !['A','B','C'].includes(data.style)) return false;
     if (data.kind !== undefined && !['live','event'].includes(data.kind)) return false;
+    if (data.referenceAnalysis !== undefined && !validAnalysis(data.referenceAnalysis)) return false;
     if (!metadata.every(k => data[k] === undefined || (typeof data[k] === 'string' && Array.from(data[k]).length <= 20 && !/[\x00-\x1f\x7f]/.test(data[k])))) return false;
     if (!fields.every(k => typeof data[k] === 'string' && data[k].length <= 512 && !/[\x00-\x1f\x7f]/.test(data[k]))) return false;
     const { referenceId, palette, layout } = data;
@@ -71,17 +80,15 @@ async function startSync({ root, onSave }) {
             let data;
             try {
                 data = JSON.parse(new TextDecoder('utf-8', {fatal:true}).decode(Buffer.concat(chunks)));
-                if (!valid(data) || data.style !== page.data.style || data.referenceId !== page.data.referenceId ||
-                    (data.palette !== undefined && !isDeepStrictEqual(data.palette, page.data.palette))) return reply(400);
+                if (!valid(data) || data.style !== page.data.style || data.referenceId !== page.data.referenceId) return reply(400);
                 // Old live canvases omit kind. Preserve the published shape and locked details.
                 if ((data.kind ?? 'live') !== (page.data.kind ?? 'live')) return reply(400);
                 if (page.data.kind === undefined) delete data.kind;
                 else data.kind = page.data.kind;
-                for (const key of metadata) {
-                    if (data[key] !== undefined && data[key] !== page.data[key]) return reply(400);
-                    if (page.data[key] !== undefined) data[key] = page.data[key];
+                for (const key of locked) {
+                    if (data[key] !== undefined && !isDeepStrictEqual(data[key], page.data[key])) return reply(400);
+                    if (page.data[key] !== undefined) data[key] = structuredClone(page.data[key]);
                 }
-                if (page.data.palette) data.palette = [...page.data.palette];
                 if (fs.realpathSync(root) !== base || directory(root, page.dir) !== page.identity) return reply(409);
             } catch { return reply(400); }
             try {

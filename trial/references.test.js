@@ -72,7 +72,64 @@ test('用户维护的 PNG 可检索，损坏图与未标记图跳过', async t =
     t.mock.method(fs,'readFileSync',fd => fd === -2 ? png : fd === -3 ? Buffer.alloc(0) : readFileSync(fd));
     t.mock.method(fs,'closeSync',fd => { if (fd >= 0) closeSync(fd); });
     const items = await findReferences('春季');
-    assert.equal(items.length,3);
+    assert.deepEqual(items.map(i=>i.label),['春季花园','春日山景']);
     assert.equal(items[0].label,'春季花园');
     assert.equal(referencePreview(items[0]).palette[0], '#cb5729');
+});
+
+test('合成模式不扫描目录、不读取自备或网络图，不发请求', async t => {
+    const listing=t.mock.method(fs,'readdirSync',()=>{ throw Error('no directory scan'); });
+    const fetch=t.mock.method(global,'fetch',()=>{ throw Error('no network'); });
+    const opened=t.mock.method(fs,'openSync');
+    const items=await findReferences({query:'查图库'},{synthetic:true,online:true});
+    assert.equal(items.length,8);
+    assert.equal(new Set(items.map(i=>i.id)).size,8);
+    assert.ok(items.every(i=>i.source.startsWith('原创')));
+    const fake={...items[0],path:path.join(root,'A-样本.png')};
+    assert.equal(referencePreview(fake,{synthetic:true}),null);
+    assert.match(renderReferences([fake],null,{synthetic:true}),/图片已不可用/);
+    assert.equal(opened.mock.callCount(),8);
+    assert.equal(listing.mock.callCount(),0);
+    assert.equal(fetch.mock.callCount(),0);
+});
+
+test('意图、场景、风格、名称和排除条件都生效，空结果不补无关图', async()=>{
+    const labels=async q=>(await findReferences(typeof q==='string'?{query:q}:q,{synthetic:true})).map(i=>i.label);
+    for (const [query,label] of [
+        ['只看运动相关','追风跑道'],['找几张暖色调的亲子插画','亲子共读'],['找科技实验参考图','荧光实验室'],
+        ['找《几何图书馆》','几何图书馆'],['找阅览室','几何图书馆'],['找自然，不要春日山景','松林湖光'],
+        [{name:'蓝天钟楼'},'蓝天钟楼'],[{intent:'招生',scene:'校园',style:'蓝白简约',exclude:['晴空校园']},'蓝天钟楼'],
+    ]) assert.deepEqual(await labels(query),[label],JSON.stringify(query));
+    for (const query of ['招生海报不要人物','校园开放日','蓝色系招生直播海报','招生海报，不要老师照片']) {
+        assert.deepEqual((await labels(query)).sort(),['晴空校园','蓝天钟楼']);
+    }
+    assert.equal((await labels('排除人像')).length,8);
+    assert.deepEqual(await labels('找鲸鱼素材'),[]);
+    assert.deepEqual(await labels('找《蓝天》'),[]);
+    assert.deepEqual(await labels('找运动素材，不要运动'),[]);
+    const [near]=await findReferences({query:'机器人',style:'C'},{synthetic:true});
+    assert.equal(near.label,'荧光实验室');
+    assert.match(near.matchNote,/相近.*不含机器人/);
+    assert.deepEqual(await labels('找《机器人》'),[]);
+});
+
+test('换批不重复，翻完后返回空数组', async()=>{
+    const page=options=>findReferences({query:'找几张参考图'},{synthetic:true,limit:4,...options});
+    const first=await page({}), second=await page({offset:4});
+    assert.equal(new Set([...first,...second].map(i=>i.id)).size,8);
+    assert.deepEqual(await page({excludeIds:first.map(i=>i.id)}),second);
+    assert.deepEqual(await page({offset:8}),[]);
+});
+
+test('根据真实画面重心推荐左右留白，明暗分布和局限随预览返回',async()=>{
+    const items=await findReferences({},{synthetic:true});
+    const analysis=label=>referencePreview(items.find(i=>i.label===label),{synthetic:true}).analysis;
+    const a=analysis('亲子共读'),b=analysis('荧光实验室');
+    assert.ok(a.focusX<.4 && b.focusX>.6);
+    assert.equal(a.space,'right'); assert.equal(b.space,'left');
+    assert.equal(a.layout,'right'); assert.equal(b.layout,'left');
+    assert.ok(a.lightRatio>.5 && b.darkRatio>.8);
+    assert.ok(a.spaceRatio>0 && a.spaceRatio<1);
+    assert.match(a.limitation,/估算/);
+    assert.match(renderReferences(items.slice(0,1),null,{synthetic:true}),/视觉重心/);
 });

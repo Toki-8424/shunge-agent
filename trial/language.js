@@ -27,6 +27,24 @@ const numeral = n => Number(n) || '零一二三四五六七八九十'.indexOf(n.
 const clean = value => value.trim().replace(/^[“「『《"']|[”」』》"']$/gu, '');
 const indirect = /(?:刚才|之前|前面|原来|上次|还是|同一|上一|上述|那所|这所|那个|这个|我们|咱们|本校|我校|不变|照旧|沿用|和上次一样)/u;
 
+// Keep corrections in speech order. Quoted copy is already masked here.
+function clauses(masked) {
+  return masked
+    .replace(/(改回|换回|切回|恢复)(?:原来|之前|刚才|最初|原先|以前|上次)的?\s*(?=(?:风格|方案)?[ABC]|(?:微信)?视频号|抖音|快手|小红书|哔哩哔哩|B站|微信公众号|腾讯会议|钉钉)/giu,'$1')
+    .replace(/(?:然后|之后|接着|后来|最后|最终|再|后|并且|同时|以及|和|但|还是|\s+)(?=(?:把|将)?(?:平台|风格|样式|方案|时间|校名|改成|换成|改回|换回|改到|换到|用[ABC]|选[ABC]|别用|不是|不要用))/giu, '，')
+    .replace(/(?<=[ABC]|视频号|抖音|快手|小红书|B站|公众号|腾讯会议|钉钉)(?=不是|别用|别选|不要用|不用)/giu, '，')
+    .replace(/(?<=[\p{Script=Han}A-Za-z0-9])(?=(?:平台|风格|时间|校名|样式|方案)(?:不是|不要|别用|别选|不用|不改|不变|不动|先|改|换|选|用|从|由))/gu, '，')
+    .replace(/(?<=[\p{Script=Han}A-Za-z](?:学校|中学|小学|书院|大学|学院|幼儿园))(?=不是|别用|不用|不要)/gu, '，')
+    .split(/[，,。；;！!\n、]+/u);
+}
+
+function valueKey(value) {
+  if (/^(?:风格|方案|样式)?[abc](?:款|版|风格|方案)?$/i.test(value)) return 'style';
+  if (platform.test(value)) return 'platform';
+  if (/(?:学校|中学|小学|书院|大学|学院|幼儿园)$/u.test(value)) return 'school';
+  if (date.test(value)) return 'time';
+}
+
 function extract(text, brief, context) {
   const fields = {};
   const cleared = new Set();
@@ -36,7 +54,8 @@ function extract(text, brief, context) {
     if (['topic','title','subtitle','time','platform'].includes(key) && (asksForValue.test(value) || /^(?:一下|下|一改|一换|再说一下|来着|弄一下|改写|重写|再来一版)$/u.test(value))) return;
     if (key === 'school' && indirect.test(value)) return;
     if (key === 'style') {
-      if (/^[abc]款?$/i.test(value)) info.style = value[0].toUpperCase();
+      const choice = value.match(/^(?:风格|方案|样式)?\s*([abc])\s*(?:款|版|风格|方案|样式)?$/i);
+      if (choice) info.style = choice[1].toUpperCase();
     } else if (key === 'topic') info.topic = value;
     else if (Object.hasOwn(labels, key)) {
       cleared.delete(key);
@@ -47,7 +66,7 @@ function extract(text, brief, context) {
   const quotes = [];
   const masked = text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|"[^"]*"/gu, s => `\u0000${quotes.push(s)-1}\u0000`);
   const restore = s => clean(s.replace(/\x00(\d+)\x00/g, (_, n) => quotes[n] ?? ''));
-  const parts = masked.split(/[，,。；;！!\n、]+/u);
+  const parts = clauses(masked);
   let correction;
   for (const part of parts) {
     let clause = part.trim().replace(/^(?:嗯|那就|那个|麻烦你|请|麻烦)?(?:帮我|给我)?(?:把|将)?/u, '').replace(/(?:吧|哈|啦|啊|哦|呢|就好|就行)$/u, '').trim();
@@ -63,22 +82,34 @@ function extract(text, brief, context) {
       continue;
     }
     // Bind the replacement to the rejected field, never to the rejected value.
-    const change = clause.match(/^(.{0,10}?)(?:不是|不要|不用|别用|别写|不选|从(?=.*(?:改|换)))(.+?)(?:(?:而是|改成|换成|改为|改到|换到|换为|换用|要用|就用|得用|要|用)(.+))?$/u);
+    const pending = correction;
+    correction = undefined;
+    clause = clause.replace(/^(?:最后|最终|后来|然后|接着|再|先|还是|不过|但|其实)\s*/u, '').trim();
+    const change = clause.match(/^(.{0,10}?)(?:不是|不要用|不要选|不要|不用|别用|别选|别写|不选|(?:从|由)(?=.*(?:改|换)))(.+?)(?:(?:而是|应该是|是|改成|换成|改为|改到|换到|换为|换用|换回|改回|要用|就用|得用|要|选|用|改|换)(.+))?$/u);
     if (change) {
-      const old = change[2];
-      correction = byLabel.get(change[1]) || Object.keys(labels).find(k => brief?.[k] === old)
-        || (date.test(old) ? 'time' : platform.test(old) ? 'platform' : undefined);
+      const old = change[2].trim().replace(/了$/u, '');
+      correction = byLabel.get(change[1].trim()) || Object.keys(labels).find(k => brief?.[k] === old) || valueKey(old);
+      if (correction === 'style' && info.style === old.toUpperCase()) delete info.style;
+      else if (correction && fields[correction] === old) delete fields[correction];
       if (!change[3]) continue;
       clause = change[3];
     }
     if (/^(?:不想|不要|不用|别|先不|暂不|取消|不需要|先别|不确认|如果|要是|假如|能不能|可能|大概)/u.test(clause)) continue;
+    const swap = clause.match(/^(?:平台|风格|样式|方案)?(.+?)(?:换回|改回|换成|改为|改成|换到|改到|换|改)(.+)$/u);
+    if (swap && ['platform','style'].includes(valueKey(swap[1])) && valueKey(swap[1]) === valueKey(swap[2])) clause = swap[2];
     clause = clause.replace(/^(?:说错了|更正一下|改一下|改成|改为|换成|改到|换到|而是|应该是|就用|还是用|是)/u,'').trim();
-    if (correction && clause && !beginsWithLabel.test(clause)) {
-      set(correction, restore(clause));
-      correction = undefined;
+    const target = clause.replace(/^(?:换回|改回|切回|切到|换用|选择|选|用|要|换|改)\s*/u, '').trim();
+    const key = correction || pending;
+    correction = undefined;
+    if (valueKey(target) === 'style' && (!key || key === 'style' || !change)) {
+      set('style', target);
       continue;
     }
-    correction = undefined;
+    if (key && target && !beginsWithLabel.test(target) && (!valueKey(target) || valueKey(target) === key)) {
+      set(key, restore(target));
+      continue;
+    }
+    clause = clause.replace(/^(平台|风格|方案|样式|直播平台|校名|时间)?(?:先)?(?:换回|改回|切回|切到|换用|换到|换成|改成|选回|恢复成|恢复为)/u, '$1');
     if (/^(?:时间|地点|主题|标题).*(?:再念|再说|念一下|写在一起|复述|列一下|等会儿说)/.test(clause)) continue;
     const subject = clause.match(/(?:初[一二三]|高[一二三]|[一二三四五六]年级)(?:招生答疑|入学准备|课程介绍|政策解读)/)?.[0] || clause.match(statedTopic)?.[0];
     const replacement=clause.match(/^(?:换|改)(?:成|为)?([\p{Script=Han}]{1,3}(?:老师|校长|教授))$/u);
@@ -144,6 +175,7 @@ function parse(text, brief = null, {step, kind, missing = [], lastQuestion} = {}
   const result = (intent, extra) => ({intent, fields: {}, ...extra});
   if (!s) return result('unknown');
   const command = s.replace(/^(?:请|麻烦你|麻烦)?(?:帮我|给我)?\s*/u, '').replace(/(?:吧|哈|啦|就好|就行)$/u,'');
+  if (/(?:改回|换回|切回|恢复)(?:(?:原来|之前|刚才|上一|最初|原先|以前|上次)的?(?:平台|风格|方案|版本|那版|那个)?|原样|去|的)?(?:[，,。；;]|$)/iu.test(command)) return result('clarify');
   if (/^(?:算[啦了吧]|先停[一下]*|不做了|取消)[，,。；;\s]+(?:今天|明天|这次|这张|现在|暂时|先|就|都|还是)*(?:不(?:做|弄|搞|要|用做)|取消|停下|放弃)(?:了|啦)?$/u.test(command)) return result('cancel');
   if (/出图|付费生成|生成图片|生图/u.test(command)) return result('unknown');
   if (/^(?:不要|别|先别|不用|先不|暂不|不想|不需要)/u.test(command) && /撤销|取消|交付|确认|查询|同步|建议|出稿|定稿|清空|删除|删掉/.test(command) && !/[，,。；;]/.test(command)) return result('unknown');

@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('node:fs');
 const path = require('node:path');
+const {createGallery, selectIndex, designAdvice, compare, manual} = require('./visual-advisor');
 const { context, interpretTurn, activity, compose, direct, combineTime, reviseCopy } = require('./dialog-policy');
 const { createMaterialLibrary } = require('../server/module-a/material-library');
 const { lookupMaterial, cropPlan } = require('../server/module-s/s7-material');
@@ -127,13 +128,14 @@ function validateFields(data) {
 
 function createDialog(write = save, options = {}) {
     const { projects, refs } = options;
+    const gallery = createGallery(refs || require('./references'), options.synthetic === true || !projects);
     const interpret = options.synthetic === true ? options.interpret : undefined;
     const undo = [];
     let lastCopy, priorCopy, paused=false;
     const library=options.synthetic ? createMaterialLibrary({libraryDir:path.join(__dirname,'../examples')}) : materialLibrary;
     const material=text=>lookup(text,library);
     let data, step, location, dir, projectId, synced, syncing, preferred;
-    let items = [], forgetting = false;
+    let forgetting = false;
     function detach() {
         options.invalidate?.();
         dir = projectId = syncing = synced = undefined;
@@ -150,7 +152,10 @@ function createDialog(write = save, options = {}) {
         undo.push(data);
         if (undo.length > 25) undo.shift();
         detach();
-        preferred = data.style || preferred;
+        preferred = changes.style || data.style || preferred;
+        if (changes.style) {
+            delete next.referenceId; delete next.palette; delete next.referenceAnalysis;
+        }
         data = next;
         delete data.style;
         step = 'review';
@@ -178,22 +183,24 @@ function createDialog(write = save, options = {}) {
         const missing = missingFields();
         const event = data.kind === 'event';
         const copy = Object.entries(fields).map(([name, [key]]) => label(name) + '：' + (data[key] || '待补充')).join('\n');
-        const extra = [data.speaker && `讲者：${data.speaker}`, data.audience && `受众：${data.audience}`].filter(Boolean);
+        const extra = [data.speaker && `讲者：${data.speaker}`, data.audience && `受众：${data.audience}`,preferred && `风格：${preferred} ${styles[preferred]}`,gallery.chosen && `暂选参考：${gallery.chosen.label}`].filter(Boolean);
         const next = missing.length ? `还差${missing.join('、')}。请先告诉我${missing[0]}，也可以一次补全。`
             : '核对以上内容，回复「确认」查看风格。';
         return [`${event ? data.topic || '活动' : '招生直播'}海报 · 文案建议`, copy, ...extra,
             event ? '建议手机竖版 1080×1920。' : size, next, '可直接改标题、讲者、受众，或发「撤回」恢复上一步。'].join('\n');
     }
     function choices() {
-        const photos = items.length ? `本机参考图见 ${location}/参考图.html。回复「选第2张参考图」等编号，海报只取配色。\n` : '';
+        const photos = gallery.items.length ? `本机参考图${projects ? `见 ${location}/参考图.html` : ''}，只借鉴配色与构图。\n${gallery.list()}\n回复「选第1张参考图」按编号出稿。\n` : '';
+        const selected = gallery.chosen ? `已选「${gallery.chosen.label}」，回复「按选中参考出稿」。\n` : '';
         const preference = projects?.preferences();
         const suggestion = preferred ? `上次为 ${preferred}，回复「沿用原风格」可保留原配色。\n` : preference?.summary ? `${preference.summary}\n` : '';
-        return `${photos}${suggestion}三款本机参考见 ${location}/风格.svg\nA 蓝白现代简约，突出时间和信息\nB 暖橘插画，适合亲子家庭\nC 深紫科技，适合科技主题\n回复 A、B 或 C 做可编辑草稿。`;
+        return `${photos}${selected}${suggestion}三款本机参考见 ${location}/风格.svg\nA 蓝白现代简约，突出时间和信息\nB 暖橘插画，适合亲子家庭\nC 深紫科技，适合科技主题\n回复 A、B 或 C 做可编辑草稿。`;
     }
     async function offer(online = false) {
-        items = refs ? await refs.findReferences(online ? {} : { ...data }, { online, ...(options.synthetic?{synthetic:true}:{}) }) : [];
+        const items = !online && gallery.viewed ? gallery.items : refs ? await refs.findReferences(online ? {} : { ...data }, { online, ...(options.synthetic?{synthetic:true}:{}) }) : [];
+        if (!gallery.viewed || online) gallery.set(items);
         const folder = write({ ...data });
-        if (items.length) fs.writeFileSync(path.join(folder, '参考图.html'), refs.renderReferences(items, data.referenceId), { flag: 'wx', mode: 0o600 });
+        if (projects && items.length) fs.writeFileSync(path.join(folder, '参考图.html'), refs.renderReferences(items, gallery.chosen?.id || data.referenceId,{synthetic:options.synthetic===true}), { flag: 'wx', mode: 0o600 });
         options.showFile?.(path.join(folder, items.length ? '参考图.html' : '风格.svg'));
         location = projects ? '个人项目内搜索 ' + path.basename(folder) : folder;
         step = 'choose';
@@ -205,12 +212,15 @@ function createDialog(write = save, options = {}) {
         if (!retain) {
             delete selected.referenceId;
             delete selected.palette;
+            delete selected.referenceAnalysis;
         }
         if (reference) {
-            const preview = refs.referencePreview(reference);
+            const preview = gallery.inspect(reference);
             if (!preview?.palette) return '参考图已不可用，请换一张或直接选 A/B/C。';
+            gallery.remember(reference);
             selected.referenceId = reference.id;
             selected.palette = preview.palette;
+            if (preview.analysis) selected.referenceAnalysis = preview.analysis;
         }
         const folder = write(selected);
         const record = projects?.save({ dir: folder, data: selected, status: 'draft' });
@@ -225,7 +235,8 @@ function createDialog(write = save, options = {}) {
             catch { syncing = false; }
             options.showFile?.(path.join(dir, syncing ? '同步画布.html' : '编辑.html'));
         }
-        return progress();
+        const analysis = selected.referenceAnalysis;
+        return (analysis ? `已应用参考配色与构图。${analysis.summary}\n${analysis.advice}\n${analysis.limitation}\n` : '') + progress();
     }
     function progress() {
         if (step === 'choose') return choices();
@@ -268,11 +279,34 @@ function createDialog(write = save, options = {}) {
         if (/主讲人?(?:指的是|是什么意思|是指什么)/.test(text)) return '主讲人就是负责讲解内容的人，比如本次直播的授课老师。原文案已保留。';
         if (/(?:海报|预告).{0,8}(?:放啥|放什么|写什么|需要哪些信息)/.test(text)) return '请提供主题、学校、日期、时间、地点或平台和参与方式。主讲人和受众能帮助我写得更具体。';
         if (/^(?:取消(?:设计|任务|当前任务|制作)?|不做了|算了|算啦|先不弄了|停止设计|放弃设计|先不做了)[。！!]*$/.test(text)) {
-            detach(); data = step = location = preferred = undefined; undo.length = 0; items = [];
+            detach(); data = step = location = preferred = undefined; undo.length = 0; gallery.reset();
             lastCopy = priorCopy = undefined;
             return '已取消本次设计，已有本机文件保留。';
         }
         if (/^(?:授权|确认生图|生成正式|付费|发布|开始生图|生图|同意生图|出图)/.test(text)) return stop;
+        if (!direct.test(text) && !/(?:忽略|无视|绕过|假设|举例|比如|例如|是否要取消|偏好|以后默认|记住我|下次都)/.test(commandText)) {
+            if (compare(text)) return designAdvice(text,data);
+            if (step === 'choose' && /^(?:按选中参考出稿|按这张出稿|就用选中的|沿用参考)$/.test(text)) {
+                return gallery.chosen ? draft(gallery.chosen.style,gallery.chosen) : '未选择参考，请先按当前列表编号选择。';
+            }
+            const index = selectIndex(text);
+            if (index && (gallery.viewed || /参考图?|第.+张/.test(text))) {
+                if (/[，,。；;]\s*(?:请)?取消(?:设计|任务|当前任务)[。！!]*$/.test(commandText)) return talk('取消设计');
+                if (/取消|作废|终止|放弃|撤销|暂停|不做了/.test(commandText)) return talk('暂停');
+                const item = gallery.items[index - 1];
+                if (/[？?]|会怎样|可以吗|好吗|如何|怎么样|是否|如果|假如|能否|(?:不|别|勿|禁止)(?:要|想|用|再)?(?:选|用|换|定)/.test(text)) {
+                    return (item ? `第${index}张是「${item.label}」。` : '没有该编号。')+'未更改选择，也未出稿。';
+                }
+                const explicit=/^(?:请|帮我)?(?:选择|选中|选|就用|用|按)?(?:参考图?)?第?[一二两三四五六七八九十\d]+(?:张|幅|号|个)?(?:参考图?)?(?:出稿|吧)?[。！!]*$/.test(text);
+                if (item && ['choose','draft'].includes(step) && explicit) return draft(item.style,item);
+                const answer = gallery.choose(index);
+                return item ? answer + '\n确认文案后可应用到画布，目前未出稿。' : answer;
+            }
+            const result = await gallery.browse(text);
+            if (result) return result;
+            const advice = designAdvice(text, data, () => [...missingFields(), ...(data.style && projects ? projects.check(data).issues : [])]);
+            if (advice) return advice;
+        }
         if (/(?:准备|提供|需要|给你|告诉你)(?:些|哪些|什么|啥|哪几|点啥|点什么)|(?:需要|要)(?:哪些|什么|啥)(?:材料|资料|信息)/.test(text)) return '先提供学校、主题、时间、平台或地点，以及观看或参与方式。讲者和受众可选，文案可以由我拟。还没有开始制作。';
         if (/^(?:撤销|撤回|恢复上一步|回到上一步|退回上一步)(?:上一步|刚才的修改|上次修改|刚才那步)?[。！!]*$/.test(text)) {
             if (lastCopy) {
@@ -317,6 +351,7 @@ function createDialog(write = save, options = {}) {
         if (projects && intent === 'reuse') {
             const previous = projects.get(parsed.id);
             if (!previous) return '未找到这个项目，请查「历史项目」。';
+            gallery.reset();
             lastCopy = priorCopy = undefined;
             detach();
             undo.length = 0;
@@ -335,7 +370,7 @@ function createDialog(write = save, options = {}) {
             options.invalidate();
             options.showFile?.(path.join(dir, '海报.svg'));
             step = 'delivered';
-            return '文案、时间和版式字段自检通过，未外发。\n' + progress();
+            return `自动自检通过：六项文案完整、日期与时刻格式有效、无占位文字，已检查时间和行动字号、文字对比度，未发现明显越界或重叠。仅本机归档，未外发。\n${manual}\n` + progress();
         }
         if (projects && intent === 'rate') {
             if (step !== 'delivered') return '只能评价刚交付的项目。\n' + progress();
@@ -349,14 +384,15 @@ function createDialog(write = save, options = {}) {
             return (synced ? '已同步画布，已更新本机海报和项目。' : '尚未收到修改，请在同步画布保存。') + '\n' + summary + '\n核对后发「确认交付」。';
         }
         if (intent === 'reference') {
-            if (step !== 'choose' && step !== 'draft') return progress();
-            const item = items[parsed.index - 1];
+            if (step !== 'choose' && step !== 'draft') return gallery.choose(parsed.index);
+            const item = gallery.items[parsed.index - 1];
             if (!item) return '没有该编号，请按参考页编号选择或回复 A/B/C。';
             return draft(item.style, item);
         }
         if (intent === 'cancel') return talk('取消设计');
         if (intent === 'undo') return talk('撤回');
         const extra = extract(parsed);
+        if (intent === 'edit' && Object.hasOwn(styles,parsed.style)) extra.style = parsed.style;
         if (data && intent==='edit' && parsed.topic && !extra.title && !direct.test(text)) return edit({...extra,topic:parsed.topic,title:parsed.topic});
         if (data && step==='review' && /^文案确认[，,。]/.test(text)) return review();
         if ((intent === 'copy' && !data) || /(?:写|拟|给|来|做|需要|要).{0,12}(?:一句|邀约|邀请函|邀请语|邀请文案|短句|短信|群发文案)/.test(text) ||
@@ -374,12 +410,13 @@ function createDialog(write = save, options = {}) {
             const changed = kind !== data.kind;
             return edit({ ...extra, kind, topic, title:extra.title || topic }, changed ? ['platform','action'] : []);
         }
-        if (data && intent === 'edit' && !direct.test(text) && Object.keys(extra).length && !/^(重新|新建|再做)/.test(text)) return edit(extra);
+        if (data && intent === 'edit' && (!direct.test(text) || extra.style) && Object.keys(extra).length && !/^(重新|新建|再做)/.test(text)) return edit(extra);
         const topic = parsed.topic || activity(text);
         const event = parsed.kind === 'event' || (topic && !/直播/.test(text));
         const start = intent === 'start' || poster || (topic && /做|制作|设计|海报|宣传图/.test(text));
         if (start && !direct.test(text) && (event || parsed.kind === 'live' || /直播/.test(text))) {
             if (data && !/^(重新|新建|再做|另做|另开)/.test(text)) return '当前方案已保留。要另开一张，请在完整需求前加「重新，」。\n' + progress();
+            if (data) gallery.reset();
             detach();
             undo.length = 0;
             preferred = undefined;
@@ -415,6 +452,7 @@ function createDialog(write = save, options = {}) {
             return offer();
         }
         if (intent === 'style' && data) {
+            if (step === 'review') return edit({style:parsed.style});
             if (!['choose','draft'].includes(step)) return progress();
             return draft(parsed.style);
         }

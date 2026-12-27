@@ -1,4 +1,5 @@
 'use strict';
+const {subjectOf,illustration:drawSubject}=require('./illustrations');
 
 const liveFields = {
   school: ['学校', 22, '学校名称待确认'], title: ['主标题', 20, '招生直播'],
@@ -25,16 +26,30 @@ const xml = value => value.replace(/[&<>"']/g, c => ({'&':'&amp;', '<':'&lt;', '
 const repeat = (n, fn) => Array.from({length:n}, (_, i) => fn(i)).join('');
 const styleOf = input => ['A','B','C'].includes(input?.style) ? input.style : 'A';
 
+function phrases(event) {
+  const common=['机器人','实验室','小升初','幼升小','报名','开放日','亲子','家长','校园','专场','课程'];
+  return event?common:common.concat('招生','直播');
+}
+
 // Shared with the offline editor. Keep it independent of the surrounding module.
-function layout(value, limit, width, size, headline) {
+function layout(value, limit, width, size, headline, words) {
   const chars = Array.from(value.replace(/[\u0000-\u001f\u007f\ud800-\udfff\ufffe\uffff\u202a-\u202e\u2066-\u2069]/gu, ' ').trim());
   const clipped = chars.length > limit;
   if (clipped) chars.splice(limit - 1, chars.length, '…');
   let split = headline && chars.length > 8 ? Math.ceil(chars.length / 2) : chars.length;
-  if (split < chars.length && chars[split-1]==='招' && chars[split]==='生') split--;
+  if (split < chars.length) {
+    const text=chars.join('');
+    const cost=i=>{
+      const left=chars.slice(0,i).join(''), right=chars.slice(i).join('');
+      const broken=words.some(w=>text.includes(w) && Array.from(w).some((_,j)=>j && left.endsWith(w.slice(0,j)) && right.startsWith(w.slice(j))));
+      return Math.abs(i-split)+(broken?8:0)+(/^[，。！？：、）】]/.test(right)?8:0);
+    };
+    split=[split,split-1,split+1,split-2,split+2].sort((a,b)=>cost(a)-cost(b))[0];
+  }
   const lines = [chars.slice(0, split).join('')];
   if (split < chars.length) lines.push(chars.slice(split).join(''));
-  const fit = Math.floor(width / Math.max(1, split, chars.length-split) / 1.06);
+  const units=s=>Array.from(s).reduce((sum,c)=>sum+(/[0-9]/.test(c) ? .64 : /[ :./-]/.test(c) ? .42 : 1),0);
+  const fit = Math.floor(width / Math.max(1, ...lines.map(units)) / 1.06);
   return {lines, size:Math.min(size, fit, lines.length > 1 ? 96 : 180), clipped};
 }
 
@@ -91,6 +106,7 @@ function paletteOf(input) {
 
 function contrast(bg, preferred) {
   function light(color) {
+    if(color.length===4) color=color.replace(/[^#]/g,c=>c+c);
     return color.slice(1).match(/../g).reduce((sum,hex,i)=>{
       const c=parseInt(hex,16)/255;
       return sum+[.2126,.7152,.0722][i]*(c<=.04045?c/12.92:((c+.055)/1.055)**2.4);
@@ -105,7 +121,14 @@ function poster(input, style, boxes) {
   const fields=fieldsOf(input);
   const palette=paletteOf(input);
   let [,paper, ink, accent, panel, reverse] = themes[style];
-  let illustration = {A:architecture,B:landscape,C:cosmos}[style]();
+  const subject=subjectOf(input);
+  const analysis=input?.referenceAnalysis;
+  const ratio=(value,fallback)=>Number.isFinite(value) && value>=0 && value<=1?value:fallback;
+  const offset=Math.round((ratio(analysis?.focusX,.5)-.5)*160);
+  const rise=Math.round((ratio(analysis?.focusY,.5)-.5)*70);
+  const scale=1-ratio(analysis?.spaceRatio,0)*.12;
+  const fallback=subject==='general';
+  let illustration = fallback ? {A:architecture,B:landscape,C:cosmos}[style]() : drawSubject(subject,style,palette,{scale,offset,rise});
   if (palette) {
     const [main,dark,light,highlight]=palette;
     paper=style==='C'?dark:light;
@@ -114,9 +137,17 @@ function poster(input, style, boxes) {
     accent=main;
     reverse=contrast(main,light);
     const colors={'#f3f9ff':paper,'#fff2d5':paper,'#130e32':paper,'#007BFF':main,'#004ec4':dark,'#159aff':highlight,'#ffc150':highlight,'#438979':main,'#155c55':dark,'#77f6e5':highlight,'#8340fd':main,'#9683ff':main};
-    illustration=illustration.replace(/#[0-9a-f]{6}/gi,color=>colors[color]||color);
+    if (fallback) illustration=illustration.replace(/#[0-9a-f]{6}/gi,color=>colors[color]||color);
   }
-  const centered = style !== 'A';
+  if(fallback && analysis) illustration=`<svg y="615" width="1080" height="740" viewBox="0 615 1080 740" overflow="hidden"><g transform="translate(${540+offset} ${985+rise}) scale(${scale}) translate(-540 -985)">${illustration}</g></svg>`;
+  const longTitle=Array.from(input?.title||fields.title[2]).length>8;
+  const shortAlign=['left','center','right'].includes(analysis?.layout)?analysis.layout:style==='B'?'center':'left';
+  const align=longTitle?'left':shortAlign;
+  const center=align==='center', end=align==='right';
+  const headingX=center?540:end?1004:76;
+  const buttonColor=style==='A'&&!palette?'#0065d4':accent;
+  const onAccent=contrast(buttonColor,reverse);
+  const english=event?'CAMPUS EVENT':subject==='robot'?'ROBOTICS LAB':subject==='family'?'CAMPUS LIVE':'ADMISSIONS LIVE';
   function layer(key, x, y, width, maxSize, color=ink, middle=false, weight=700) {
     const [,limit,fallback] = fields[key];
     const raw = typeof input?.[key] === 'string' && input[key].trim() ? input[key] : fallback;
@@ -124,44 +155,50 @@ function poster(input, style, boxes) {
     const bounded=(n,min,max,otherwise)=>Number.isInteger(n)&&n>=min&&n<=max?n:otherwise;
     const dx=bounded(pos?.x,-1080,1080,0),dy=bounded(pos?.y,-1920,1920,0);
     const transform=dx||dy?` transform="translate(${dx} ${dy})"`:'';
-    const {lines,size} = layout(raw,limit,width,bounded(pos?.size,16,180,maxSize),key==='title');
+    const {lines,size} = layout(raw,limit,width,bounded(pos?.size,16,180,maxSize),key==='title',phrases(event));
     if (boxes) lines.forEach((line,i)=>{
       const w=Array.from(line).reduce((n,c)=>n+(/[\x20-\x7e]/.test(c) ? 0.59 : 1)*size,0);
-      const left=x+dx-(middle?w/2:0), baseline=y+dy+(i-(lines.length-1)/2)*size*1.15;
-      boxes.push([fields[key][0],left,baseline-size*.88,left+w,baseline+size*.12]);
+      const left=x+dx-(middle==='end'?w:middle?w/2:0), baseline=y+dy+(i-(lines.length-1)/2)*size*1.15;
+      const surface=key==='action'?buttonColor:(key==='time'&&style==='C')?accent:['time','platform'].includes(key)?panel:paper;
+      boxes.push([fields[key][0],left,baseline-size*.88,left+w,baseline+size*.12,key,size,color,surface]);
     });
-    return `<text data-field="${key}" data-width="${width}" data-max="${maxSize}"${transform} x="${x}" y="${y}" font-weight="${weight}" font-size="${size}" fill="${color}" text-anchor="${middle?'middle':'start'}">${lines.map((line,i)=>`<tspan x="${x}" dy="${(i ? 1 : -(lines.length-1)/2)*size*1.15}">${xml(line)}</tspan>`).join('')}</text>`;
+    return `<text data-field="${key}" data-width="${width}" data-max="${maxSize}"${transform} x="${x}" y="${y}" font-weight="${weight}" font-size="${size}" fill="${color}" text-anchor="${middle==='end'?'end':middle?'middle':'start'}">${lines.map((line,i)=>`<tspan x="${x}" dy="${(i ? 1 : -(lines.length-1)/2)*size*1.15}">${xml(line)}</tspan>`).join('')}</text>`;
   }
-  return `<g font-family="PingFang SC, Microsoft YaHei, sans-serif" fill="${ink}">
+  return `<g font-family="PingFang SC, Microsoft YaHei, sans-serif" fill="${ink}" data-short-align="${shortAlign}">
   <rect width="1080" height="1920" fill="${paper}"/>
   ${illustration}
   <path d="M76 152H1004" stroke="${ink}" opacity=".23" stroke-width="2"/>
   <circle id="${style}-mark" cx="90" cy="95" r="13" fill="${accent}"/>
   <text x="1005" y="106" text-anchor="end" font-size="28" font-weight="700" letter-spacing="4">${event?'EVENT':'LIVE'}</text>
-  <text x="${centered?540:76}" y="232" text-anchor="${centered?'middle':'start'}" fill="${palette?contrast(paper,accent):accent}" font-size="29" letter-spacing="7">${event?'CAMPUS EVENT':'ADMISSIONS LIVE'}</text>
+  <text data-eyebrow="true" x="${headingX}" y="222" text-anchor="${end?'end':center?'middle':'start'}" fill="${contrast(paper,accent)}" font-size="28" letter-spacing="6">${english}</text>
   <rect x="60" y="1368" width="960" height="265" rx="${style==='C'?12:42}" fill="${panel}" stroke="${accent}" stroke-opacity=".27" stroke-width="2"/>
+  ${style==='C'?`<path d="M60 1498V1368H1020V1498Z" fill="${accent}"/>`:style==='A'?`<rect x="60" y="1403" width="12" height="63" rx="6" fill="${accent}"/>`:`<path d="M100 1499H980" stroke="${ink}" stroke-dasharray="9 12" stroke-width="3" opacity=".45"/>`}
   <path d="M105 1500H975" stroke="${ink}" opacity=".21"/>
-  <g fill="${ink}" font-size="32"><text x="110" y="1449">${fields.time[0]}</text><text x="110" y="1580">${fields.platform[0]}</text></g>
-  <rect x="60" y="1672" width="960" height="134" rx="${style==='B'?67:22}" fill="${accent}"/>
+  <g fill="${ink}" font-size="36" font-weight="600"><text x="101" y="1449" fill="${style==='C'?onAccent:ink}">${fields.time[0]}</text><text x="101" y="1580">${fields.platform[0]}</text></g>
+  <rect x="60" y="1672" width="960" height="134" rx="${style==='B'?67:22}" fill="${buttonColor}"/>
   <text x="540" y="1876" text-anchor="middle" font-size="26" letter-spacing="3">具体信息以校方发布为准</text>
   <g data-slot="photo"></g><g data-slot="logo"></g><g data-slot="qr"></g>
   ${layer('school',124,108,680,39)}
-  ${layer('title',centered?540:68,421,940,166,ink,centered,900)}
-  ${layer('subtitle',centered?540:76,576,922,46,ink,centered,500)}
-  ${layer('time',285,1451,689,47)}${layer('platform',285,1583,689,47)}
-  ${layer('action',540,1759,855,56,reverse,true)}</g>`;
+  ${layer('title',headingX,421,928,166,ink,end?'end':center,900)}
+  ${layer('subtitle',headingX,576,922,46,ink,end?'end':center,500)}
+  ${layer('time',280,1454,705,68,style==='C'?onAccent:ink,false,900)}${layer('platform',280,1583,705,49)}
+  ${layer('action',540,1761,855,66,onAccent,true,800)}</g>`;
 }
 
 // Conservative glyph estimates for offline preflight, based on the actual rendered lines.
 function inspectLayout(input={}) {
   const style=styleOf(input);
   const event=input?.kind==='event';
-  const boxes=[[event?'活动标记':'直播标记',event?892:925,80,1004,112],['英文标记',style==='A'?76:350,205,style==='A'?463:730,236],
-    ['时间标签',110,1420,238,1454],[event?'地点标签':'平台标签',110,1551,238,1585],['底部说明',380,1852,700,1882]];
+  const boxes=[[event?'活动标记':'直播标记',event?892:925,80,1004,112],['英文标记',76,195,1004,227],
+    ['时间标签',101,1417,245,1454],[event?'地点标签':'平台标签',101,1548,245,1585],['底部说明',380,1852,700,1882]];
   poster(input,style,boxes);
   const issues=new Set();
   for (let i=5;i<boxes.length;i++) {
-    const [name,l,t,r,b]=boxes[i];
+    const [name,l,t,r,b,key,size,color,surface]=boxes[i];
+    if ((key==='time'||key==='action') && size<30) issues.add(name+'字号偏小，请精简文字或放大字号');
+    if (key==='action' && (l<60||r>1020||t<1672||b>1806)) issues.add(name+'超出行动提示区');
+    if (key==='time' && style==='C' && (l<60||r>1020||t<1368||b>1498)) issues.add(name+'超出时间色块');
+    if (contrast(surface,color)!==color) issues.add(name+'文字与背景对比不足');
     if (l<0 || t<0 || r>1080 || b>1920) issues.add(name+'可能越界');
     if (r>0 && l<1080 && b>615 && t<1358) issues.add(name+'侵入主插画区域');
     for (const [other,x,y,x2,y2] of boxes.slice(0,i)) {
@@ -243,7 +280,7 @@ function bindImages() {
       context.drawImage(bitmap,0,0,canvas.width,canvas.height);
       const href=canvas.toDataURL(jpeg && key==='photo'?'image/jpeg':'image/png',.95);
       if (!href.startsWith('data:image/')) throw Error();
-      const pad=key==='qr'?36:key==='logo'?6:0;
+      const pad=key==='qr'?42:key==='logo'?6:0;
       const backing=make('rect',{x,y,width:w,height:h,fill:'#fff',rx:key==='photo'?0:12});
       const image=make('image',{x:x+pad,y:y+pad,width:w-2*pad,height:h-2*pad,href,
         preserveAspectRatio:key==='photo'?'xMidYMid slice':'xMidYMid meet',overflow:'hidden'});
@@ -261,7 +298,7 @@ function bindImages() {
   refresh();
 }
 
-function editor(fields, layout, filename) {
+function editor(fields, layout, filename, words) {
   const el = id => document.getElementById(id);
   const svg = document.querySelector('svg');
   const select = el('field'), copy = el('copy'), size = el('size');
@@ -287,7 +324,16 @@ function editor(fields, layout, filename) {
     const key = select.value;
     edits.set(key,copy.value);
     const result = layout(copy.value, fields[key][1], +layer.dataset.width,
-      event.target === copy ? +layer.dataset.max : +size.value, key==='title');
+      event.target === copy ? +layer.dataset.max : +size.value, key==='title',words);
+    if (key==='title' && layer.parentNode) {
+      const align=result.lines.length>1?'left':layer.parentNode.dataset.shortAlign;
+      const x=align==='center'?540:align==='right'?1004:76;
+      for (const text of svg.querySelectorAll('[data-eyebrow],[data-field="title"],[data-field="subtitle"]')) {
+        text.setAttribute('x',x);
+        text.setAttribute('text-anchor',align==='center'?'middle':align==='right'?'end':'start');
+        for (const span of text.children) span.setAttribute('x',x);
+      }
+    }
     size.value = result.size;
     el('value').textContent = size.value+' px';
     el('note').textContent = result.clipped ? '超出 '+fields[key][1]+' 字，预览和下载将显示省略号。' : '字号已按可用宽度适配。';
@@ -484,7 +530,7 @@ function renderEditor(input={},options={}) {
   <input id="picture" type="file" accept="image/png,image/jpeg" aria-label="选择 PNG 或 JPEG 图片"><p id="pictureNote" role="status">PNG 或 JPEG，最大 20 MB。</p>
   <div style="display:flex;gap:8px"><button id="removePicture" disabled>移除此图</button><button id="undoPicture" disabled>撤销图片操作</button></div></details>
   <button hidden id="sync">保存到本机项目</button><div style="display:flex;gap:8px"><button id="save">下载 SVG</button><button id="png" style="background:#045fc7;color:white;margin-top:14px">高清 PNG</button></div><p id="status" role="status">高清 PNG · 2160 × 3840</p></aside></main>
-  <script>(${editor.toString()})(${scriptData(fields)},${layout.toString()},${scriptData(name+'海报')});(${bindImages.toString()})()${connect}</script></html>`;
+  <script>(${editor.toString()})(${scriptData(fields)},${layout.toString()},${scriptData(name+'海报')},${scriptData(phrases(event))});(${bindImages.toString()})()${connect}</script></html>`;
 }
 
 module.exports = {renderDraft,renderStyles,renderEditor,inspectLayout};

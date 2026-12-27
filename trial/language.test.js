@@ -163,3 +163,30 @@ test('短文案和普通海报请求分流', () => {
   for (const s of ['简短提醒','家长会预告','一句邀请','结尾改写','星云书院直播预告']) assert.equal(parse(s).intent,'copy',s);
   for (const s of ['写一张星云学校邀请海报','帮我来张直播预告海报','学校开放日邀请海报','写张星辰书院海报，标题是新起点']) assert.equal(parse(s).intent,'start',s);
 });
+
+test('同句纠正平台和风格，否定值不写入校名或时间', () => {
+  const current = Object.freeze({...brief, platform:'抖音',time:'周六上午九点'});
+  for (const s of [
+    '平台不是抖音是视频号，风格不是A是B', '不是抖音，是视频号，别用A，用B',
+    '不是抖音是视频号 别用A用B','别用抖音用视频号别用A用B','平台视频号不是抖音，风格B不是A',
+    '平台先是抖音，后改为视频号，风格先用C后换回B','不是A是B 平台不是抖音是视频号',
+    '别用抖音用视频号，别用A用B', '风格先选C再改成B，把抖音换成视频号',
+    '时间不动，平台换回视频号，风格换回B', '先用快手再换回视频号，风格从A换到B',
+    '平台先换快手，风格选C，最后平台改回视频号，风格换回原来的B',
+  ]) assert.deepEqual(parse(s,current),{intent:'edit',fields:{platform:'视频号'},style:'B'},s);
+  assert.deepEqual(parse('学校星云中学平台不是抖音是视频号风格别用A用B',current),
+    {intent:'edit',fields:{school:'星云中学',platform:'视频号'},style:'B'});
+  assert.deepEqual(parse('学校不是星辰，是星云，平台换回原来的抖音',current).fields,{school:'星云',platform:'抖音'});
+  assert.deepEqual(parse('不是周五是周六，别用A用B',current),{intent:'edit',fields:{time:'周六'},style:'B'});
+  assert.deepEqual(parse('不是抖音，明天下午三点，风格选C',current),{intent:'edit',fields:{time:'明天下午三点'},style:'C'});
+});
+
+test('独立风格修订、撤掉前半句的选择及不明确的换回', () => {
+  for (const s of ['不要A，要C','不是A是C','别用B用C','先选B，再换回C','B换C','选B，最后改回原来的C']) {
+    assert.deepEqual(parse(s,brief),{intent:'style',fields:{},style:'C'},s);
+  }
+  for (const s of ['换回原来','风格换回去','平台改回之前的']) assert.deepEqual(parse(s,brief),{intent:'clarify',fields:{}},s);
+  assert.deepEqual(parse('平台改成抖音，别用抖音了，选C',brief),{intent:'style',fields:{},style:'C'});
+  assert.deepEqual(parse('主标题改成“别用A用B”，平台换回视频号',brief),{intent:'edit',fields:{title:'别用A用B',platform:'视频号'}});
+  assert.deepEqual(parse('标题改成“换回原来的B”',brief),{intent:'edit',fields:{title:'换回原来的B'}});
+});

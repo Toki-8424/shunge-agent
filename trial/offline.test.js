@@ -297,7 +297,10 @@ test('本机闭环：自然补录、选参考、同步写回、交付评价、�
     assert.match(await ask('同步'),/一起看校园/);
     assert.ok(fs.readFileSync(path.join(dir,'海报.svg'),'utf8').includes(edit.title));
     assert.match(await ask('打5分'),/只能评价/);
-    assert.match(await ask('确认交付'),/本机已交付/);
+    const receipt = await ask('确认交付');
+    assert.match(receipt,/本机已交付/);
+    assert.match(receipt,/自检通过.*越界/);
+    assert.match(receipt,/人工核对.*授权.*二维码/);
     assert.deepEqual(opened.map(file=>path.basename(file)),['参考图.html','同步画布.html','海报.svg']);
     assert.ok(opened.every(file=>fs.existsSync(file)));
     assert.equal(await post(data,'2'),409);

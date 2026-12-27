@@ -87,6 +87,26 @@ test('活动和直播类型锁定，旧版直播兼容，活动信息由服务�
     assert.deepEqual(saves,[data,edited,live]);
 });
 
+test('参考构图由服务端锁定，画布改文字和排版不丢构图', async t => {
+    const saves = [];
+    const {url,dir,publish} = await setup(t, ({data}) => saves.push(data));
+    const analysis = {focusX:0,focusY:1,lightRatio:0.6,darkRatio:0.2,spaceRatio:0.35,
+        space:'left',layout:'left',summary:'重心靠下',advice:'左侧留白',limitation:'仅据明暗估计'};
+    assert.equal((await request(url,{...data,referenceAnalysis:analysis})).status,400);
+    for (const patch of [{focusX:1.01},{focusY:'1'},{layout:'top'},{space:'center'},{extra:true},{summary:null}]) {
+        assert.throws(() => publish(dir,{...data,referenceAnalysis:{...analysis,...patch}}));
+    }
+    const current = publish(dir,{...data,referenceAnalysis:analysis});
+    assert.equal((await request(current)).status,200);
+    for (const changed of [null,{...analysis,layout:'right'},{...analysis,focusY:0.2},{...analysis,advice:'改动'}]) {
+        assert.equal((await request(current,{...data,referenceAnalysis:changed})).status,400);
+    }
+    const edited = {...data,title:'新标题',layout:{title:{x:1,y:2,size:70}}};
+    assert.equal((await request(current,edited)).status,200);
+    assert.equal((await request(current,{...edited,palette:undefined},{'If-Match':'2'})).status,200);
+    assert.deepEqual(saves,[{...edited,referenceAnalysis:analysis},{...edited,referenceAnalysis:analysis}]);
+});
+
 test('拒绝陌生 Host、跨域、陌生路径、伪造目录、无效内容和超限请求', async t => {
     let count = 0;
     const {url,base} = await setup(t, () => count++);

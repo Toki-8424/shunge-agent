@@ -167,8 +167,9 @@ for (const event of [false,true]) test(`simulated ${event?'event':'live'} saves 
     assert.equal(image.preserveAspectRatio,key==='photo'?'xMidYMid slice':'xMidYMid meet');
     if(key==='qr') {
       assert.equal(back.fill,'#fff');
-      assert.equal(image.x-back.x,36);
-      assert.equal(image.width,back.width-72);
+      assert.equal(image.x-back.x,42);
+      assert.equal(image.width,back.width-84);
+      assert.ok((image.x-back.x)*21/image.width>=4);
     }
   }
   assert.equal(imageCalls.length,3);
@@ -230,4 +231,34 @@ test('preflight flags text in the illustration without rejecting valid titles',(
     }
     assert.ok(inspectLayout({style,layout:{time:{y:-200}}}).includes('直播时间侵入主插画区域'));
   }
+});
+
+test('theme illustration, line breaks and small-screen hierarchy follow the actual content',()=>{
+  for (const [title,subject] of [['小升初报名家长直播','admission'],['亲子开放日','family'],['机器人实验室直播','robot']]) {
+    for (const style of 'ABC') {
+      const input={title,style,time:'12月31日 19:30',kind:subject==='family'?'event':'live'};
+      const svg=renderDraft(input);
+      assert.ok(svg.includes(`data-subject="${subject}"`));
+      const font=key=>Number(svg.match(new RegExp(`data-field="${key}"[^>]*font-size="(\\d+)"`))[1]);
+      assert.ok(font('time')>=60 && font('action')>=60 && font('time')>font('platform'));
+      assert.deepEqual(inspectLayout(input),[]);
+      if(subject==='admission') assert.ok(/小升初报名<\/tspan><tspan[^>]*>家长直播/.test(svg));
+      if(subject==='robot') assert.ok(!svg.includes('ADMISSIONS'));
+    }
+  }
+  const warnings=inspectLayout({layout:{action:{size:22},time:{size:21}}});
+  assert.equal(warnings.filter(s=>s.includes('字号偏小')).length,2);
+});
+
+test('reference analysis affects composition without injecting raw annotation or file data',()=>{
+  const referenceAnalysis={focusX:.75,focusY:.7,spaceRatio:.5,layout:'right',summary:'<script>bad</script>'};
+  const data={title:'编程课',referenceAnalysis};
+  const svg=renderDraft(data);
+  assert.ok(svg.includes('translate(580 384) scale(0.94)'));
+  assert.ok(/data-field="title"[^>]*text-anchor="end"/.test(svg));
+  assert.ok(!renderEditor(data,{revision:2}).includes('bad</script>'));
+  assert.deepEqual(inspectLayout(data),[]);
+  assert.ok(/data-field="title"[^>]*text-anchor="start"/.test(renderDraft({...data,title:'走进校园招生直播专场'})));
+  const hostile=renderDraft({title:'编程课',referenceAnalysis:{layout:'onclick',focusX:'NaN',focusY:Infinity,spaceRatio:-2}});
+  assert.ok(!/onclick|NaN|Infinity/.test(hostile));
 });

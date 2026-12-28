@@ -10,5 +10,5 @@ printf '请确认旧版和其他试用窗口均已关闭。未关闭请按 Ctrl+
 IFS= read -r
 token="$(node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("hex"))')"
 trap 'unset token; printf "\033[2J\033[3J\033[H试用窗口已关闭。\n"' EXIT
-printf '看到连接就绪后，5 分钟内复制下一行，只私聊发给顺哥，不要发群或截图。\n帮我做一张招生直播海报 试用#%s\n\n私聊发送「结束试用」或在本机按 Ctrl+C 退出。\n' "$token"
+printf '看到连接就绪后，5 分钟内复制下一行，只私聊发给顺哥，不要发群或截图。\n帮助 试用#%s\n\n私聊发送「结束试用」或在本机按 Ctrl+C 退出。\n' "$token"
 printf '%s\n' "$token" | node trial/gateway.js --live

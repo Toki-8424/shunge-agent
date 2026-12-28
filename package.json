@@ -1,12 +1,15 @@
 {
   "name": "shunge-digital-employee",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "顺哥智能体 · 飞书个人私聊试用（招生直播海报与物料查询）",
   "private": true,
   "type": "commonjs",
   "main": "trial/gateway.js",
   "scripts": {
     "start": "bash ./启动顺哥私聊试用.command",
+    "chat": "node trial/console.js",
+    "team": "node trial/gateway.js --team",
+    "check:model": "node trial/console.js --check",
     "test": "node --test trial/*.test.js",
     "selftest": "node --test trial/*.test.js"
   },

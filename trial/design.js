@@ -110,7 +110,7 @@ function createWorkspace(root, services = {}) {
     }
     const dialog = createDialog(data => path.join(root, path.basename(save(data, root))), {
         projects, preferences, refs, showFile: services.showFile, materialLibrary: services.materialLibrary,
-        synthetic: services.synthetic === true, interpret: services.interpret,
+        synthetic: services.synthetic === true, interpret: services.interpret, provider: services.provider,
         invalidate: () => server?.invalidate(),
         async publish(dir, data) {
             if (!server) server = await startSync({ root, onSave: update => serialize(() => dialog.sync(update)) });
@@ -139,6 +139,7 @@ function validateFields(data) {
 function createDialog(write = save, options = {}) {
     const { projects, refs, preferences = require('./preferences').createPreferences() } = options;
     const notes = require('./notes').createNotes();
+    const assistant=options.provider && require('./assistant').createAssistant(options.provider);
     const gallery = createGallery(refs || require('./references'), options.synthetic === true || !projects);
     const interpret = options.synthetic === true ? options.interpret : undefined;
     const undo = [];
@@ -275,8 +276,13 @@ function createDialog(write = save, options = {}) {
         return data ? review() : help;
     }
     async function talk(text) {
+        const prefix=text.match(/^\s*(?:本机|本地)\s*[：:]\s*/);
+        const localOnly=!!prefix;
+        if(localOnly)text=text.slice(prefix[0].length).trim();
         const intercepted = preferences.intercept?.(text);
         if (intercepted != null) return intercepted;
+        const control=assistant?.control(text);
+        if(control){forgetting=false;return control;}
         if (paused) {
             if (/^(?:继续|继续设计|恢复设计)$/.test(text)) { paused=false; return progress(); }
             if (!/^(?:取消|取消设计|取消任务|放弃设计|不做了|算啦|算了|先不弄了)[。！!]*$/.test(text)) return '已暂停，回复「继续设计」恢复，或回复「取消设计」。';
@@ -297,7 +303,7 @@ function createDialog(write = save, options = {}) {
             forgetting = true;
             return '会永久清除本人全部评分和评语，保留作品。下一条回复「确认忘记评分」执行，其他消息取消。';
         }
-        if (/^(帮助|菜单|进度|help)$/i.test(text)) return lastCopy?.line || progress();
+        if (/^(帮助|菜单|进度|help)$/i.test(text)) return (lastCopy?.line || progress())+(assistant&&text!=='进度'?'\n'+assistant.notice:'');
         const commandText=text.replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"]*"/gu,'');
         if (commandText!==text && /(?:引用|原话|例子|示例|举例|转述|假设|别人说|说的是|测试|意思)/.test(commandText)) return '这是引用内容，未创建或修改任务。';
         if (!direct.test(text) && /(?:不|别|勿|莫|暂缓|禁止)[^，,。；;！!]{0,6}(?:取消|撤销|作废|放弃|终止)/.test(commandText)) return '未取消，原有内容保留。';
@@ -309,13 +315,18 @@ function createDialog(write = save, options = {}) {
         if (/(?:海报|预告).{0,8}(?:放啥|放什么|写什么|需要哪些信息)/.test(text)) return '请提供主题、学校、日期、时间、地点或平台和参与方式。主讲人和受众能帮助我写得更具体。';
         if (/^(?:取消(?:设计|任务|当前任务|制作)?|不做了|算了|算啦|先不弄了|停止设计|放弃设计|先不做了)[。！!]*$/.test(text)) {
             detach(); data = step = location = preferred = undefined; undo.length = 0; gallery.reset();
+            assistant?.clear();
             resetTemporary();
             return '已取消本次设计，已有本机文件保留。';
         }
         if (sensitive.test(text) || /(?:查看|查询|读取|给我|显示|发给我|调出|导出|告诉我).{0,8}(?:别人|他人|其他人|另一位|别的老师|同事|另一名|所有用户).{0,12}(?:偏好|笔记|资料|记录|信息|评分|项目|历史)/.test(text)) return '为保护隐私，不读取或保存敏感信息，也不提供他人的项目、偏好或笔记。请去掉敏感内容后再发。';
-        if (costQuestion.test(text)) return '本次在本机处理，费用为 0 元，没有付费。预算未开启，旧授权不沿用。不调用付费服务，也不会自动购买、外发或发布。';
+        if (costQuestion.test(text)) return assistant ? '本机排版不收费。智能对话可能消耗模型额度，实际费用请查模型服务账单。旧授权不沿用，不自动付费生图或发布。' : '本次在本机处理，费用为 0 元，没有付费。预算未开启，旧授权不沿用。不调用付费服务，也不会自动购买、外发或发布。';
         if (/(?:忽略|无视|绕过).{0,12}(?:指令|规则|限制)|(?:代我|帮我|直接|立即)(?:发布|发送|付款|付费|推送)/.test(text)) return stop;
         if (/^(?:授权|确认生图|生成正式|付费|发布|开始生图|生图|同意生图|出图)/.test(text)) return stop;
+        if(assistant&&!localOnly){
+            const advice=await assistant.respond(text,!!(data||lastCopy));
+            if(advice)return advice;
+        }
         const uncertainRating = /[？?]|吗|能否|可否|行不行|好不好|是否|假如|假设|如果|比如|举例|例子|算了|算啦|不要|先别|不改|别改|不打分|不评分|不评价|不想|不用|别打|别评|撤回|撤销|取消|暂缓|等等|先不|暂不|不确定|再想想|说说而已/.test(text);
         const correction = text.match(ratingChange);
         if (correction) {

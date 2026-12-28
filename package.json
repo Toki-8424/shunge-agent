@@ -1,6 +1,6 @@
 {
   "name": "shunge-digital-employee",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "顺哥智能体 · 飞书个人私聊试用（招生直播海报与物料查询）",
   "private": true,
   "type": "commonjs",

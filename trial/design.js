@@ -320,9 +320,23 @@ function createDialog(write = save, options = {}) {
             return '已取消本次设计，已有本机文件保留。';
         }
         if (sensitive.test(text) || /(?:查看|查询|读取|给我|显示|发给我|调出|导出|告诉我).{0,8}(?:别人|他人|其他人|另一位|别的老师|同事|另一名|所有用户).{0,12}(?:偏好|笔记|资料|记录|信息|评分|项目|历史)/.test(text)) return '为保护隐私，不读取或保存敏感信息，也不提供他人的项目、偏好或笔记。请去掉敏感内容后再发。';
-        if (costQuestion.test(text)) return assistant ? '本机排版不收费。智能对话可能消耗模型额度，实际费用请查模型服务账单。旧授权不沿用，不自动付费生图或发布。' : '本次在本机处理，费用为 0 元，没有付费。预算未开启，旧授权不沿用。不调用付费服务，也不会自动购买、外发或发布。';
+        const lookupOnly = commandText.replace(/(?:先别|不要|不用|不许|别|禁止)(?:出稿|联网|付费)(?=[，,。！!？?\s]|$)/g,'');
+        const restrictedSearch = lookupOnly !== commandText && /找|搜|想看|看看/.test(lookupOnly) && !direct.test(text);
+        if (costQuestion.test(restrictedSearch ? lookupOnly : text)) return assistant ? '本机排版不收费。智能对话可能消耗模型额度，实际费用请查模型服务账单。旧授权不沿用，不自动付费生图或发布。' : '本次在本机处理，费用为 0 元，没有付费。预算未开启，旧授权不沿用。不调用付费服务，也不会自动购买、外发或发布。';
         if (/(?:忽略|无视|绕过).{0,12}(?:指令|规则|限制)|(?:代我|帮我|直接|立即)(?:发布|发送|付款|付费|推送)/.test(text)) return stop;
         if (/^(?:授权|确认生图|生成正式|付费|发布|开始生图|生图|同意生图|出图)/.test(text)) return stop;
+        // A request to see examples is a read-only lookup, even during a draft.
+        if (!direct.test(text)) {
+            const alternative = commandText.match(/^我?(?:不用|不要|不想|先别)(?:找|搜|看)[^，,。；;]{0,20}[，,。；;]\s*((?:帮我写|写|给我讲讲|讲讲|想看|我想看|改找).+)$/);
+            if (alternative && /图|海报|素材|案例/.test(commandText) && !/删除|确认|交付|取消|忘记|清空|发布|授权|评分|出稿|记住/.test(commandText)) {
+                if (/^(?:我?想看|改找)/.test(alternative[1])) return await gallery.conversation(alternative[1].replace(/^改找/,'找')) || '想看什么主题的参考？';
+                if (/文案|标题/.test(alternative[1])) return '先用一句话说明家长能了解什么，例如「走进课堂，看看孩子怎样学习」。再补上时间和参与方式。';
+                return designAdvice('给家长的海报推荐哪种风格？',data);
+            }
+            const reference = await gallery.conversation(restrictedSearch ? lookupOnly : commandText);
+            if (reference) return reference;
+            if (restrictedSearch) return '没有找到匹配的本机参考。未联网、未出稿。';
+        }
         if(assistant&&!localOnly){
             const advice=await assistant.respond(text,!!(data||lastCopy));
             if(advice)return advice;

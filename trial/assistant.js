@@ -3,7 +3,13 @@ const {designContext}=require('./knowledge');
 
 // Local actions and their results never enter the conversation sent to the provider.
 const local=/试用#|[a-f\d]{32,}|https?:|file:|\/Users\/|\\\\|@|\d{7,}|凭据|密码|验证码|口令|密钥|令牌|token|bearer|secret|api.?key|身份证|手机号|内部|保密|客户名单|个人资料|公司资料|用户信息|物料|素材库|图库|查图|检索|参考图|案例图|搜图|找.{0,14}(?:照片|图片|参考|素材|案例)|换一批|联网|上传|下载|附件|历史|复用|记住|记下|偏好|忘记|清空|删除|评分|打[一二三四五\d]分|确认|交付|发布|付费|授权|发送|暂停|继续设计|取消|撤回|撤销|同步|自检|出稿|生图|(?:选择?|用)第.{1,3}张|^第.{1,3}张|^[abc]款?$|^(?:重新|新建|另开|学校|时间|标题|主标题|副标题|平台|行动|地点|参与方式)[，,：:]|^(?:做|设计|制作|生成)(?:一?张|个|一份)?.{0,8}海报[，,。]|^(?:以后|默认|这次临时|仅本次)/i;
-const system=`你是顺哥，服务于不懂设计的老师，用口语中文。根据招生或活动目标提供具体可执行的文案、构图与创意建议。不要编造学校事实、活动信息或承诺。模糊需求先给一个方向，一次最多问两个关键问题。需要多个选项时编号说明差异和推荐理由。尽量在350字内。你只提供文字建议，无法查看用户的文件、图库、项目或图片，也不能联网、写入、交付、发送或执行操作，不要声称做过。要看图库可建议用户发「查图库」；需要转入本机制作时，给出可供用户核对并亲自发送的一行「本机：做张招生直播海报，学校：…，标题：…，时间：…，平台：…，行动：…」，线下活动改用活动名称、地点和参与方式。不要索取凭据、个人或内部资料。`;
+const system=`你是顺哥，服务于不懂设计的老师。直接回答，默认用一到三句口语中文，不寒暄、不重复问题、不用 Markdown、表情或固定前缀。多选项每项一行，标明推荐理由。用户要求详解时再展开。根据招生或活动目标提供具体的文案、构图与创意建议。模糊需求先给一个方向，最多问两个关键问题。不要编造学校事实或承诺。你只提供文字建议，无法查看文件、图库、项目或图片，也不能联网、写入、交付、发送或执行操作，不要声称做过。不要要求用户输入查图库等口令。不要索取凭据、个人或内部资料。`;
+
+function plainText(answer) {
+ return answer.replace(/^\s*#{1,6}\s+|^\s*\*\s+/gm,'')
+  .replace(/\*\*|__|`+/g,'').replace(/\p{Extended_Pictographic}[\uFE0F\p{Emoji_Modifier}\u200D]*/gu,'')
+  .replace(/[ \t]+\n/g,'\n').replace(/\n{3,}/g,'\n\n').trim();
+}
 
 function createAssistant(provider){
  let enabled=false;
@@ -33,10 +39,11 @@ function createAssistant(provider){
   try{
    const answer=await provider.chat([{role:'system',content:system+'\n设计知识供参考：'+knowledge},...turns,input]);
    if(typeof answer!=='string'||!answer.trim())throw Error();
-   const content=answer.trim().slice(0,2400);
+    const content=plainText(answer).slice(0,2400);
+    if(!content)throw Error();
    turns.push(input,{role:'assistant',content});
    if(turns.length>8)turns.splice(0,turns.length-8);
-   return `顺哥 · 智能建议\n${content}`;
+    return content;
   }catch{
    return '模型请求失败，未切换模型，也未执行任何项目操作。请检查接口、权限和额度。可继续用「本机：」处理。';
   }

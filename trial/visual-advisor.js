@@ -5,6 +5,7 @@ const action = /找|搜|检索|查|看|挑|推荐|匹配|有没有|有无|有哪
 const changeBatch = /换(?:一|个|下|几|另)?(?:批|组|拨|些|几张)|下一(?:批|组|页)|再来(?:一批|几张)|还有别的|更多参考|再找几张/;
 const refine = /排除|不要|不含|不带|不想要|去掉|不要有|只看|只找|只要|仅限|只保留|筛选|收窄|缩小范围|换成|改找|改搜|精确|名字叫|叫做|名为/;
 const exact = /[《“「"]([^》”」"]{1,60})[》”」"]/;
+const themes = /图书馆|阅览室|操场|运动会|跑步|教学楼|校门|建筑|机器人|科技|实验室|亲子|阅读|开放日|山景|自然|招生|招新|校园|蓝色|蓝白|红色|简约|插画|绿色|暖色|留白|深紫|食堂|走廊|宿舍|校长|雪景|游泳馆|泳池|实拍|航拍|夜景|真实照片/g;
 
 function selectIndex(text) {
     text = text.replace(/^(?:那就|那|我想|我们|我|请|帮我)?先/,'').replace(/(?:来|当|做|作为|当作|用作)(?:个|一张)?参考图?(?:吧|就行)?[，,。！!]?.*$/,'').replace(/[，,](?:记住|先不出稿|不出稿|先别做|是哪张|叫什么).*$/,'');
@@ -14,10 +15,11 @@ function selectIndex(text) {
 }
 
 function createGallery(refs, synthetic) {
-    let items = [], query = '', chosen, viewed = false;
+    let items = [], query = '', chosen, viewed = false, strictQuery = false;
     const seen = new Set();
-    function reset() { items = []; chosen = undefined; query = ''; viewed = false; seen.clear(); }
-    function set(list, filter = '') {
+    function reset() { items = []; chosen = undefined; query = ''; viewed = strictQuery = false; seen.clear(); }
+    function set(list, filter = '', strict = false) {
+        strictQuery = strict;
         items = list;
         viewed = true;
         query = filter;
@@ -38,7 +40,44 @@ function createGallery(refs, synthetic) {
         return [`已选第${index}张「${item.label}」。`,preview.analysis?.summary,preview.analysis?.advice,
             `主色 ${preview.palette[0]}。只借鉴色彩和构图，不复制原图。`,preview.analysis?.limitation].filter(Boolean).join('\n');
     }
-    async function browse(text) {
+    async function conversation(raw) {
+        const text = raw.normalize('NFKC').replace(/[\s\p{Cf}]/gu,'');
+        if (/^已选参考|^(?:我|刚才|我刚才)?选(?:了|中|的)(?:是|的是)?哪(?:一)?张/.test(text)) {
+            return chosen ? `已选「${chosen.label}」。` : '目前没有选定参考。';
+        }
+        if (/偏好|记住|以后|下次|默认|清空|撤销|评分|取消|出稿|交付|历史|项目|复用|复制|授权|版权|商用|来源|原图|精确|名字叫|名为|《|联网|网上|外网|站酷|花瓣|behance|^咨询:|^问顺哥:/i.test(text)) return null;
+        const poster = /海报|宣传单|宣传画|招贴|案例|样稿|样例|范例|模板|别[人家].{0,8}怎么设计/.test(text);
+        const want = /找|搜|查.{0,6}(?:几张|参考|案例|图)|挑|推荐|参考一下|看看|看下|看一看|看一下|想看|能看|先看|有没有|有没|^有.{0,18}(?:海报|图|照片|案例)吗|展示|发我|给我(?:几|一|两|三|\d)张|来几|发几/.test(text);
+        const request = want && (poster || /找图|搜图|参考图|样图|背景图|图片|照片|素材|[几两三四五\d]张.{0,8}图|找.{0,12}做背景/.test(text));
+        const more = changeBatch.test(text) || /再给我几张|换些别的图|再看看别的图|还有其他的图/.test(text);
+        if ((request || more) && /(?:不用|不要|不必|不想|别|不需要|先不|禁止|暂不)(?:再|去|帮我|给我|继续|先)*(?:找|搜|查|看|换|发|推荐)|假设|假如|比如|举例|如果|转述/.test(text)) return '没有继续找图。';
+        if (/尺寸|规格|规范|标准|多大|多宽|比例|物料|设计方向|创意方向|思路|建议|方案|自检|审稿|评价|分析|检查|这张海报|这份海报|怎么写|怎么做|如何设计|该怎么设计|怎么找|去哪找|哪里找|在哪找|怎么搜|怎么选|有什么区别|为什么|推荐.{0,12}(?:配色|颜色|风格|字体|排版|构图)/.test(text)) return null;
+        if (/^(?:请|帮我|给我)?(?:写|拟|修改|做|制作|生成|设计|改成|换成)|标题|文案/.test(text) && !/(?:找|搜|看看).{0,18}(?:参考图|案例|样张)/.test(text)) return null;
+
+        const choice = text.match(/^(?:那|就选|就|我|还是|比较|更|最|挺|蛮|很|喜欢|中意|偏爱|看中|觉得|想看|看看|看下|给我看|帮我看看)*第([一二两三四五六七八九十\d]+)张(?:图|参考图)?(?:不错|好看|挺好|更好|怎么样|好在哪儿?|好在哪里|如何|可以吗|的风格|的配色|吧)?[。!?]*$/);
+        if (choice && /就选|喜欢|中意|偏爱|看中|觉得|不错|好看|挺好|更好|怎么样|好在哪|如何|可以吗|看|\?/.test(text)) {
+            const index = selectIndex('第'+choice[1]+'张');
+            const item = items[index-1];
+            if (!item) return viewed ? '当前列表没有该编号。' : '还没有参考图列表。你想看什么主题？';
+            if (/\?|怎么样|好在哪|如何|可以吗|想看|看看|看下|给我看/.test(text)) {
+                const analysis = inspect(item)?.analysis;
+                return [`第${index}张「${item.label}」`,analysis?.advice || analysis?.summary].filter(Boolean).join('\n');
+            }
+            const answer = choose(index);
+            return answer.startsWith('已选') ? `已选第${index}张「${item.label}」作本次参考，未出稿。` : answer;
+        }
+        const keywords = [...new Set(text.match(themes))];
+        const refineRequest = viewed && keywords.length && /^(?:我想看|有没有|再来|只看|看看|换点|换个|来点|想要|我想要)/.test(text) && !/做|制作|设计|改成/.test(text);
+        if (!request && !refineRequest && !(viewed && more)) return null;
+        if (more && viewed && !keywords.length) return browse('换一批');
+        if (/不要|不含|不想要|排除|去掉|不带|别用|不喜欢|不看|避开|除了|实拍|真实|原片|同名|完全匹配/.test(text)) return browse('找参考图，'+text);
+        if (!poster && !refineRequest) return browse(galleryWord.test(text) ? text : '找参考图，'+text);
+        const generic = /^(?:我想|想|先|帮我|给我|麻烦|请|看一看|看看|看下|想看|找|搜|几张|一些|几份|优秀的|好看的|别人的|别人是怎么设计的|海报|设计|案例|参考|模板|样稿|[?,。!])+$/u.test(text);
+        const result = await browse('找参考图，'+(keywords.join('') || (generic ? '海报' : text)), true);
+        if (!items.length || !result) return '本机图库没有找到匹配的参考。'+(/标题/.test(text)?'标题可放在画面上方留白处，时间单独一行。':'');
+        return (poster ? '本机没有可核实的成品案例。以下是构图参考素材，未联网。' : `本机图库找到 ${items.length} 张参考图，未联网。`)+'\n'+list();
+    }
+    async function browse(text, strict = false) {
         if (/(?:参考|图|素材|海报|案例)/.test(text) && /来源|出处|版权|许可|商用|授权|照搬|直接用|原图|谁的|哪来的/.test(text) && !/^(?:确认|授权)/.test(text)) {
             const index=text.match(/第([1-9一二三四五六七八九])张/)?.[1];
             const entry=index?items[(Number(index)||'零一二三四五六七八九'.indexOf(index))-1]:chosen;
@@ -53,6 +92,7 @@ function createGallery(refs, synthetic) {
         if (/(?:不想|不要|不用|先别|不需要|别)(?:再|去|帮我)?(?:找|查|搜|看|选|用|换)/.test(text)) return null;
         if (/(?:选的|选了|选中|用的|挑的|当前参考|刚才那张|刚才的参考|选过|选择的).{0,10}(?:哪张|哪一张|哪幅|哪个|什么|名字|叫啥|第几)|^已选参考/.test(text)) return chosen ? `已选「${chosen.label}」。` : '目前没有选定参考。';
         const next = changeBatch.test(text);
+        if (next) strict = strictQuery;
         const narrow = viewed && (refine.test(text) && !/改成|平台|标题|时间|讲者|学校|地点|受众|文案/.test(text) || /^(?:运动|体育|校园|科技|自然|建筑|蓝色|插画|风景|人像|人物)(?:类|相关|主题|风|的|一点|方向|类的)?[。！!]*$/.test(text));
         if (!next && !narrow && !(galleryWord.test(text) && (action.test(text) || refine.test(text) || /^(?:参考图?|图库|本机图库|图册|样图|素材库)$/.test(text)))) return null;
         if (/(?:参考图?|图库|素材|图片).*(?:版权|能商用|能直接用|如何使用|侵权|正当授权)/.test(text)) return null;
@@ -66,7 +106,7 @@ function createGallery(refs, synthetic) {
         const options={synthetic,online:false,limit:4,offset:0,excludeIds:next ? [...seen] : []};
         let result = await refs.findReferences({query:filter},options);
         let close='';
-        if (!result.length && !exactName && !/精确|同名|文件名|完全匹配|走廊|食堂|宿舍|泳池|游泳馆|校长|实拍|原片|真实照片/.test(filter)) {
+        if (!strict && !result.length && !exactName && !/精确|同名|文件名|完全匹配|走廊|食堂|宿舍|泳池|游泳馆|校长|实拍|原片|真实照片/.test(filter)) {
             const parts=filter.split(/[，,。；;！!？?]/);
             const exclude=parts.filter(s=>/不要|不含|不想要|排除|别给|去掉|不带|别用/.test(s));
             const positive=parts.filter(s=>!exclude.includes(s)).join('');
@@ -80,13 +120,13 @@ function createGallery(refs, synthetic) {
         }
         const matches = result.filter(item => !next || !seen.has(item.id)).filter(item => !exactName || !/精确|名称|名字|名为|叫做|全名|叫[“「《"]/.test(text) || item.label === exactName);
         if (!matches.length) {
-            if (!next) set([], filter);
+            if (!next) set([], filter, strict);
             return next ? '符合条件的本机参考已看完，没有新一批。可换个主题或放宽限制。' : '本机图库没有找到符合条件的参考图。可试「查图库」「找运动素材」或「找建筑参考图」，也可以提供一张已获授权的本地图片。'+(/标题|排版/.test(text)?'仅作排版建议，主标题在上方留白处左对齐，放大关键词，时间单列一行。未制作成品。':'');
         }
-        set(matches,filter);
+        set(matches,filter,strict);
         return `${close}本机图库找到 ${items.length} 张参考图，未联网。\n${list()}\n回复「选第1张」或「换一批」。不会改动文案和已保存作品。`;
     }
-    return {reset,set,list,inspect,choose,browse,remember(item){chosen=item;},get items(){return items;},get chosen(){return chosen;},get viewed(){return viewed;}};
+    return {reset,set,list,inspect,choose,browse,conversation,remember(item){chosen=item;},get items(){return items;},get chosen(){return chosen;},get viewed(){return viewed;}};
 }
 
 function compare(text) {

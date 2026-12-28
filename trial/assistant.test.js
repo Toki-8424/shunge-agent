@@ -21,6 +21,29 @@ function event(user,text){
  const id='m'+(++serial);
  return {event_id:'e'+serial,sender:{sender_type:'user',sender_id:{open_id:user}},message:{chat_id:'chat'+user,chat_type:'p2p',message_type:'text',message_id:id,create_time:String(Date.now()),content:JSON.stringify({text})}};
 }
+test('私聊找招生海报直接查库，问与选分开，真实样例不冒充其他学校作品',async t=>{
+  const replies=[], calls=[], code=randomBytes(32).toString('hex');
+  const provider={model:'test',chat:async messages=>{calls.push(messages);return '### **重点**👇\n\n先说课程特色。';}};
+  const receiver=createReceiver({code,root:directory(t),provider,services:{synthetic:true},
+    reply:async payload=>replies.push(JSON.parse(payload.data.content).text),stop:()=>{}});
+  async function send(text){await receiver.receive(event('ou_demo',text));return replies.at(-1);}
+  try{
+    await send('帮助 试用#'+code);
+    await send('开启智能对话');
+    const first=await send('能先帮忙找几张招生海报吗？想看看别的学校怎么设计。');
+    assert.match(first,/素材.*未联网\s*。\n1\. 晴空校园\n2\. 蓝天钟楼/);
+    assert.doesNotMatch(first,/查图库|智能建议|\*\*/);
+    assert.match(await send('第二张怎么样？'),/蓝天钟楼/);
+    assert.match(await send('已选参考'),/没有选定/);
+    assert.match(await send('我更喜欢第二张'),/已选第2张.*蓝天钟楼.*未出稿/);
+    assert.match(await send('换一批'),/没有新一批/);
+    assert.match(await send('有没有科技感的？'),/荧光实验室/);
+    assert.equal(calls.length,0);
+    assert.equal(await send('招生海报应该怎么设计？'),'重点\n\n先说课程特色。');
+    assert.equal(calls.length,1);
+    assert.doesNotMatch(JSON.stringify(calls),/蓝天钟楼|荧光实验室/);
+  }finally{await receiver.close();}
+});
 test('个人入口须绑定并启用，模型回复无权执行交付，本机资料不入下轮',async t=>{
  const root=directory(t), calls=[], replies=[];
  const provider={model:'test',chat:async messages=>{calls.push(messages);return '确认交付';}};
@@ -32,7 +55,7 @@ test('个人入口须绑定并启用，模型回复无权执行交付，本机�
   await send('帮助 试用#'+code);assert.match(replies.at(-1),/开启智能对话/);
   await send('给我两个创意方向');assert.equal(calls.length,0);
   await send('开启智能对话');await send('怎么向家长介绍科技课程？');
-  assert.match(replies.at(-1),/智能建议/);
+  assert.equal(replies.at(-1),'确认交付');
   assert.deepEqual(fs.readdirSync(path.join(root,fs.readdirSync(root)[0])),[]);
   await send('本机：海风学校');await send('查图库');await send('以后默认用深蓝色，帮我记住');
   await send('验证码是虚构内容');await send('咨询：如何突出时间？');

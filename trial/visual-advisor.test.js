@@ -23,6 +23,21 @@ function makeRefs() {
         },
     };
 }
+test('口语询图在模型前执行，否定、制作和设计咨询不触发检索',async()=>{
+    const refs=makeRefs(), questions=[];
+    const ask=createDialog(()=>assert.fail('不应出稿'),{refs,synthetic:true,provider:{model:'test',chat:async m=>{questions.push(m);return '建议';}}});
+    await ask('开启智能对话');
+    const searches=['找几张招生海报','想看看其他学校的招生海报','有没优秀的招生案例？','能帮忙搜一搜开放日海报吗','找图','有好看的招生海报吗？','帮我找几张招生海报，不要联网','帮我找几张招生海报，不要付费','不要出稿，只帮我找几张招生海报'];
+    for(const line of searches) {
+        assert.match(await ask(line),/晨光操场/);
+    }
+    assert.match(await ask('第二张好在哪？'),/标题靠左/);
+    assert.match(await ask('就选第二张'),/已选第2张/);
+    assert.equal(refs.calls.length,searches.length);
+    assert.equal(questions.length,0);
+    for (const line of ['不要帮我找招生海报','假设我让你找招生海报','帮我看看这张海报怎么样','给我推荐一个招生海报设计方向','给我做张海报']) await ask(line);
+    assert.equal(refs.calls.length,searches.length);
+});
 test('图库换批排除旧编号，保留筛选限制，精确名称无结果不返回相似图', async()=>{
     const refs = makeRefs(), gallery = createGallery(refs,true);
     assert.match(await gallery.browse('查图库'),/晨光操场/);

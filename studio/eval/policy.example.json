@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "tenant": "example-tenant",
+  "region": "example-region",
+  "retentionDays": 30,
+  "assets": {"preview": false, "save": false, "edit": false, "commercial": false, "publish": false, "minors": false, "sourceExport": false},
+  "egress": {"model": false, "search": false, "media": false, "origins": []},
+  "audience": {"private": false, "group": false, "chats": []},
+  "access": {"origins": [], "spaces": []},
+  "budget": {"currency": "CNY", "tenant": 0, "space": 0, "task": 0},
+  "approvals": {"generate": false, "paid": false, "publish": false}
+}

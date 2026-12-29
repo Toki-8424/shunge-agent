@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>顺哥 · 设计工作台</title><link rel="stylesheet" href="/editor/app.css">
+<script defer src="/editor/app.js"></script>
+</head>
+<body>
+<section id="welcome" class="gate"><span class="brandmark">顺</span><h1>顺哥设计工作台</h1><p id="opening" role="status">正在验证画布权限…</p></section>
+<main hidden>
+<header><div class="brand"><span class="brandmark">顺</span><strong>顺哥<span> / 设计工作台</span></strong></div><div class="toolbar"><button id="undo" title="撤销 (⌘Z)">↶ 撤销</button><button id="redo" title="重做">↷ 重做</button><button id="save">保存</button><button id="review" class="primary" hidden>提交审核</button></div></header>
+<div class="layout">
+<section class="workspace">
+<div class="topline"><div class="segmented"><button id="edit" aria-pressed="true">编辑</button><button id="mark" aria-pressed="false">标注原稿</button></div><button id="compare" aria-pressed="false">看原稿</button></div>
+<div class="surface" id="surface"><div id="canvas" tabindex="0" aria-label="海报，可点选图层或框选标注"><img id="photo" alt="当前设计预览" draggable="false"><div id="local" hidden aria-hidden="true"></div><div id="marks"></div><div id="selection" hidden><span id="handle" aria-label="调整大小"></span></div><div id="area" hidden></div></div></div>
+<div class="caption"><span id="size"></span><span id="status" role="status"></span></div>
+</section>
+<aside>
+<div class="heading"><small>当前版本</small><span id="version"></span></div>
+<section id="properties">
+<label for="layer">图层</label><select id="layer"></select><p class="hint" id="hint">点选图层后拖动位置，拖动右下角调整大小。</p>
+<fieldset id="tools">
+<div id="copy"><label for="text">文案</label><textarea id="text" maxlength="4000" rows="3"></textarea></div>
+<div class="row" id="font"><label>字号<input id="fontSize" type="number" min="1" max="1000" step="1"></label><label>对齐<select id="align"><option value="left">左对齐</option><option value="center">居中</option><option value="right">右对齐</option></select></label></div>
+<label id="colorGroup">颜色<input type="color" id="color"></label>
+<div class="row"><label>横向 X<input id="x" type="number" min="0"></label><label>纵向 Y<input id="y" type="number" min="0"></label></div>
+<div class="row"><label>宽度<input id="w" type="number" min="1"></label><label>高度<input id="h" type="number" min="1"></label></div>
+<label id="replace">替换为有权使用的图片<input id="file" type="file" accept="image/jpeg,image/png"></label>
+<div class="row"><button id="hide">隐藏图层</button><button id="lock">锁定图层</button></div>
+</fieldset>
+</section>
+<section id="comments" hidden><h2>告诉顺哥，哪里要改？</h2><p class="hint">在原稿上轻点或拖出一个框，写下修改意见。标注始终指向本次打开的版本。</p><label for="comment">修改意见</label><textarea id="comment" rows="3" maxlength="1000" placeholder="比如，报名时间往上移一点。"></textarea><button id="add" class="secondary">添加标注</button><ol id="list"></ol></section>
+<div class="footnote" id="help">保存后可从原链接重开。多人同时修改会保留各自的分支。</div>
+</aside>
+</div>
+</main>
+<dialog id="result" aria-labelledby="resultTitle" aria-describedby="resultDetail"><h2 id="resultTitle"></h2><p id="resultDetail"></p><button class="primary" id="dismiss">知道了</button></dialog>
+</body></html>

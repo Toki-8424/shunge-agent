@@ -1,6 +1,7 @@
 'use strict';
 const {compilePath}=require('./vector');
-const styles=['fill','fontSize','weight','align','radius','font','spacing','valign','lineHeight','opacity','stroke','strokeWidth','gradient'];
+const styles=['fill','fontSize','weight','align','radius','font','spacing','valign','lineHeight','opacity','stroke','strokeWidth','gradient','blur','glow','mask','texture'];
+const MAX_LAYERS=512;
 
 const THEMES = {
   paper:['#F8F2E4','#123D48','#E6502F','#579797','#FFE1A2'],
@@ -25,11 +26,12 @@ function validate(doc) {
   exact(doc.canvas,['w','h','dpi','unit','colorSpace','bleed']);
   const {w,h,unit,colorSpace,dpi,bleed}=doc.canvas;
   check([w,h].every(v=>Number.isInteger(v)&&number(v,128,8192))&&w*h<=24e6&&unit==='px'&&colorSpace==='sRGB'&&number(dpi,36,1200)&&number(bleed,0,Math.min(w,h)/4),'画布尺寸、单位或色彩空间不受支持');
-  check(Array.isArray(doc.layers)&&doc.layers.length>0&&doc.layers.length<=100,'图层数量不正确');
-  const names=new Set(),refs=new Set();
+  check(Array.isArray(doc.layers)&&doc.layers.length>0&&doc.layers.length<=MAX_LAYERS,'图层数量不正确');
+  const names=new Map(),refs=new Set();
+  let particles=0,filterArea=0;
   for(const l of doc.layers){
     exact(l,['id','type','box','style','text','assetRef','crop','z','rotation','hidden','lock','sourceVersion','parent','d']);
-    check(id(l.id)&&!names.has(l.id),'图层编号重复或不合法');names.add(l.id);
+    check(id(l.id)&&!names.has(l.id),'图层编号重复或不合法');names.set(l.id,l);
     check(['text','image','art','qr','rect','path'].includes(l.type)&&typeof l.hidden==='boolean'&&typeof l.lock==='boolean','图层类型或状态不正确');
     check(number(l.z,-1e6,1e6)&&number(l.rotation,-360,360),'图层顺序或旋转角无效');
     check(l.parent===undefined||id(l.parent),'上级图层无效');
@@ -41,9 +43,29 @@ function validate(doc) {
     check(number(s.opacity??1,0,1)&&number(s.lineHeight??1.13,1,2.5)&&['top','center','bottom'].includes(s.valign??'center'),'透明度、行高或对齐方式无效');
     check(l.type==='path'?compilePath(l.d):l.d===undefined,'路径仅允许绝对坐标 MLHVCSQTAZ 和有效数字');
     if(s.stroke!==undefined||s.strokeWidth!==undefined)check(['path','rect'].includes(l.type)&&color(s.stroke)&&number(s.strokeWidth??1,.1,l.type==='rect'?Math.min(b.w,b.h):500),'描边无效');
+    const drawable=['rect','path','text'].includes(l.type);
+    if(s.blur!=null)check(drawable&&number(s.blur,0,64),'模糊半径无效');
+    if(s.glow!=null){
+      const g=s.glow;exact(g,['color','blur','opacity']);
+      check(drawable&&color(g.color)&&number(g.blur,.1,64)&&number(g.opacity??1,0,1),'发光参数无效');
+    }
+    if(s.blur||s.glow){
+      filterArea+=b.w*b.h*((s.blur?1:0)+(s.glow?1:0));
+      check(filterArea<=96e6,'滤镜总面积过大');
+    }
+    if(s.mask!=null){
+      exact(s.mask,['d','invert']);
+      check(['rect','path'].includes(l.type)&&compilePath(s.mask.d)&&typeof (s.mask.invert??false)==='boolean','遮罩路径或反选参数无效');
+    }
+    if(s.texture!=null){
+      const t=s.texture;exact(t,['type','seed','count','size']);
+      const {seed=1,count=300,size=1}=t;
+      check(l.type==='rect'&&['stars','grain'].includes(t.type)&&Number.isInteger(seed)&&number(seed,0,2147483647)&&Number.isInteger(count)&&number(count,1,5000)&&number(size,.1,32),'纹理参数无效');
+      particles+=count;check(particles<=20000,'整稿纹理数量超过 20000');
+    }
     if(s.gradient!=null){
       const g=s.gradient;exact(g,['type','colors','angle','cx','cy','r','alphas']);
-      check(['path','rect'].includes(l.type)&&['linear','radial'].includes(g.type)&&Array.isArray(g.colors)&&g.colors.length>=2&&g.colors.length<=8&&g.colors.every(color),'渐变颜色或类型无效');
+      check(drawable&&!s.texture&&['linear','radial'].includes(g.type)&&Array.isArray(g.colors)&&g.colors.length>=2&&g.colors.length<=8&&g.colors.every(color),'渐变颜色或类型无效，纹理请另放一层');
       check(number(g.angle??0,-360,360)&&number(g.cx??.5,0,1)&&number(g.cy??.5,0,1)&&number(g.r??.5,.01,2),'渐变参数无效');
       check(g.alphas===undefined||Array.isArray(g.alphas)&&g.alphas.length===g.colors.length&&g.alphas.every(a=>number(a,0,1)),'渐变透明度无效');
     }
@@ -57,7 +79,8 @@ function validate(doc) {
       check(id(l.assetRef)&&['cover','contain'].includes(l.crop??'cover'),'素材编号或裁切方式无效');refs.add(l.assetRef);
     }else check(l.assetRef===undefined,'非法素材引用');
   }
-  for(const l of doc.layers){if(!l.parent)continue;let cur=l;const seen=new Set();while(cur.parent){check(names.has(cur.parent)&&!seen.has(cur.id),'父级关系错误');seen.add(cur.id);cur=doc.layers.find(p=>p.id===cur.parent);}}
+  for(const l of doc.layers){if(!l.parent)continue;let cur=l;const seen=new Set();while(cur.parent){check(names.has(cur.parent)&&!seen.has(cur.id),'父级关系错误');seen.add(cur.id);cur=names.get(cur.parent);}}
+  check(refs.size<=100,'每稿最多 100 个不同素材');
   check(obj(doc.assets)&&Object.keys(doc.assets).length===refs.size&&[...refs].every(k=>doc.assets[k]===true),'素材表与图层不一致');
   check(Array.isArray(doc.fonts)&&doc.fonts.length<=4&&doc.fonts.every(f=>['PingFang SC','Noto Sans CJK SC','Songti SC','Noto Serif CJK SC'].includes(f)),'未登记的字体');
   return doc;
@@ -70,6 +93,7 @@ function refresh(doc){
 }
 function create(spec={}){
   check(obj(spec),'需要作品参数');
+  if(spec.svg!==undefined)spec={...spec,...require('./import-svg').importSvg(spec)};
   const theme=spec.theme??'paper';check(typeof theme==='string'&&Object.hasOwn(THEMES,theme),'未知主题');
   const w=spec.w??1080,h=spec.h??(theme==='swatches'?810:1440);
   const palette=spec.palette??THEMES[theme];
@@ -77,7 +101,7 @@ function create(spec={}){
   const doc={schema:1,canvas:{w,h,dpi:spec.dpi??144,bleed:spec.bleed??0,unit:'px',colorSpace:'sRGB'},theme,palette:[...palette],layers:[]};
   const add=(type,key,box,style={},input={})=>doc.layers.push({id:key,type,z:doc.layers.length,box,style,rotation:0,lock:false,hidden:false,...input});
   if(spec.layers!==undefined){
-    check(Array.isArray(spec.layers),'图层需为数组');
+    check(Array.isArray(spec.layers)&&spec.layers.length<=MAX_LAYERS,'图层需为数组且不超过 512 层');
     for(const l of spec.layers)add(l.type,l.id,l.box,l.style,structuredClone(l));
     return refresh(doc);
   }
@@ -117,18 +141,18 @@ function create(spec={}){
   if(qr){const size=Math.round(Math.min(.212*w,.174*h));add('qr','qr',{x:px(.94)-size,y:py(.885)-Math.floor(size/2),w:size,h:size},{fill:'#FFFFFF'},{text:spec.qrUrl});}
   return refresh(doc);
 }
-function inherited(doc,layer,flag){
+function inherited(doc,layer,flag,byId){
   const seen=new Set();
   while(layer.parent){
     check(!seen.has(layer.id),'父级关系错误');seen.add(layer.id);
-    layer=doc.layers.find(p=>p.id===layer.parent);check(layer,'上级图层不存在');
+    layer=byId?byId.get(layer.parent):doc.layers.find(p=>p.id===layer.parent);check(layer,'上级图层不存在');
     if(layer[flag])return true;
   }
   return false;
 }
-function visible(doc,layer){return !layer.hidden&&!inherited(doc,layer,'hidden');}
+function visible(doc,layer,byId){return !layer.hidden&&!inherited(doc,layer,'hidden',byId);}
 function patch(doc,ops,opts={}){
-  validate(doc);check(Array.isArray(ops)&&ops.length>0&&ops.length<=100,'修改列表无效');
+  validate(doc);check(Array.isArray(ops)&&ops.length>0&&ops.length<=MAX_LAYERS,'修改列表无效');
   const copy=structuredClone(doc);
   for(const op of structuredClone(ops)){
     const i=copy.layers.findIndex(l=>l.id===op.layer);check(i>=0,'图层不存在');const l=copy.layers[i];

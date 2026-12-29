@@ -2,7 +2,7 @@
 const {context,ensure,hash,resource}=require('./config');
 const {loop,sensitive}=require('./model');
 const {toolkit,tools}=require('./tools');
-const {scope,thumb,id}=require('./projects');
+const {scope,thumb,id,layoutProof}=require('./projects');
 const {createMemory,analyze}=require('./memory');
 const {createEditor,feishuLogin}=require('./editor');
 const {digest}=require('./ledger');
@@ -17,7 +17,8 @@ function control(text){
  return ({'结束试用':'end','清除对话':'clear','开启智能对话':'resume','授权本图识别':'vision','保存本图到项目':'save','忘记本图':'forget'})[s]||'text';
 }
 function runtime({cfg,db,transport,stop=()=>{},report=()=>{},now=Date.now,call,search=require('./search').search}){
- const personal=cfg.mode==='personal',started=now(),seen=new Map(),queues=new Map(),cache=new Map(),uploads=new Map(),transfers=new Map();let closed=false,ending=false;
+  const personal=cfg.mode==='personal',started=now(),seen=new Map(),queues=new Map(),cache=new Map(),uploads=new Map(),transfers=new Map();let closed=false,ending=false;
+  const queueLimit=personal&&cfg.model.tools&&cfg.model.vision?510000:240000;
  const readable=c=>({scope:scope(c)});
  const memory=createMemory({db});
  async function may(c,action,{asset,origin}={}){
@@ -140,34 +141,69 @@ function runtime({cfg,db,transport,stop=()=>{},report=()=>{},now=Date.now,call,s
   if(job.selection?.op==='open_editor')return send(await canvas(c,job.selection.version));
   const transfer=c.privateChat&&transfers.get(editorKey);
   async function acceptCanvas(){ensure(transfer&&transfer.until>now());await check(c);await check(transfer.origin);ensure(await may(transfer.origin,'editor'));await projects.load(transfer.origin,transfer.version);transfers.delete(editorKey);return editor.issue(transfer.origin,transfer.version);}
-  const visualAssets=new Set();const x=toolkit({cfg,c,session:c.session,text,upload:currentUpload,check,may,projects,db,media,memory,editor,actions,cache,visualAssets,search,canvas,acceptCanvas});
+  const visualAssets=new Set();const x=toolkit({cfg,c,session:c.session,text,recolor:job.selection?.op==='recolor',upload:currentUpload,check,may,projects,db,media,memory,editor,actions,cache,visualAssets,search,canvas,acceptCanvas});
   const groups=[];
   for(const g of reply?[reply]:state.groups.filter(g=>g.project===c.project)){
    try{for(const r of g.items){if(!r.public)await projects.asset(c,r.id);if(r.licensed)ensure(r.expires>now()&&await may(c,'preview'));}groups.push(g);}catch{state.turns=[];}
   }
   for(const g of groups)for(const r of g.items)if(r.delivered)x.candidates.set(r.id,r);
+  // Keep hashes local. A single exhibition page may contain several different works.
+  const recentWeb=groups.map(g=>g.items.filter(r=>r.public&&!r.licensed&&r.delivered&&r.fingerprint)).filter(rows=>rows.length);
+  const changing=/换|再来|另一|别的|其他|不同|更多|不要重复|新一组/.test(text);
+  x.excludeFingerprints=[...new Set(recentWeb.slice(changing?-4:-1).flat().map(r=>r.fingerprint))];
   if(currentUpload)x.candidates.set(currentUpload.id,currentUpload);
   const project=c.project?await projects.project(c):null;
+  x.hasBase=!!project?.head;
   const record={project:project&&{title:project.title,head:project.head,id:project.id},quoted:!!reply,groups:groups.map(g=>g.items.map(({messageId,fingerprint,licenseId,...r})=>r)),upload:currentUpload&&{id:currentUpload.id},preferences:(await memory.preferences(c)).slice(0,6).map(({feature,score})=>({feature,score}))};
   if(transfer&&transfer.until>now())record.pendingGroupCanvas=true;
-  if(project?.head){const {doc}=await projects.load(c,project.head);record.layers=doc.layers.map(l=>[l.id,l.text,l.lock]);record.comments=(await projects.editorCallbacks().load(c,project.head)).comments.slice(-8).map(({layer,rect,text})=>({layer,rect,text}));}
+  if(project?.head){
+   const quoted=reply?.items.find(r=>r.delivered&&r.version&&r.messageId===parent)?.version;
+   const version=quoted||project.head,{doc,previewId}=await projects.load(c,version);
+   const relevant=kind==='text'&&(!reply||quoted)&&(!currentUpload||quoted||job.selection?.version)&&(quoted||x.colorOnly||/改|换|调|版|稿|这张|上一张|原图|再来|构图|设计|配色|颜色|字体|标题|留白|亮点|优化|重做|好看|难看|平庸|审美|精致|太[暗亮挤空小大土丑乱俗花淡满]|不够|大胆|高级感|冲击力|视觉|质感|主图|背景|放大|缩小|往[上下左右]移/.test(text));
+   if(relevant&&cfg.model.vision){
+    const asset=(await db.get(c,'asset',previewId))?.value;
+    if(asset?.rights.model&&!asset.minor&&await may(c,'model',{asset})){
+     images.push(await thumb(await projects.asset(c,previewId),1280));visualAssets.add(previewId);record.originalVersion=version;
+    }else if(asset&&!asset.minor&&Object.keys(doc.assets).length&&await may(c,'model')){
+     await projects.asset(c,previewId);x.layoutId=previewId;
+     images.push(await layoutProof(doc));record.originalVersion=version;record.scope='仅版式，灰框替代照片，无法审阅图中照片。';
+    }
+   }
+   record.comments=(await projects.editorCallbacks().load(c,version)).comments.slice(-8).map(({layer,rect,text})=>({layer,rect,text}));
+   record.layers=doc.layers.map(l=>[l.id,l.text,l.lock]);
+  }
   if(cfg.transition&&!old&&personal)record.previousTopic=cfg.transition;
   let answer;
-  try{answer=await loop({model:cfg.model,call,turns:reply&&!job.selection?[]:state.turns,text,context:JSON.stringify(record),tools,execute:x.execute,images,signal:c.signal,before:async step=>{
+  try{answer=await loop({model:cfg.model,personal,call,turns:reply&&!job.selection?[]:state.turns,text,context:JSON.stringify(record),tools,execute:x.execute,workflow:x.workflow,maxSteps:10,images,signal:c.signal,before:async step=>{
+   if(x.layoutId)await projects.asset(x.c,x.layoutId);
+   if(x.pending&&!x.pending.masked)ensure(await may(x.c,'model',{asset:x.pending.trial}));
    await check(x.c);ensure(await may(x.c,'model'));for(const key of visualAssets){const asset=(await db.get(x.c,'asset',key))?.value;ensure(asset?.rights.model&&await may(x.c,'model',{asset}));await projects.asset(x.c,key);}
    if(!personal){const estimated=cfg.model.maxCharge;ensure(Number.isSafeInteger(estimated)&&estimated>=0&&estimated<=cfg.policy.budget.task,'BUDGET');
     ensure((await media.ledger.reserveUsage(x.c,{callId:c.task+'-'+step,kind:'text',model:cfg.model.id,estimated})).fresh,'REPLAY');}
   },after:async(result,step)=>{await media.ledger.recordUsage(x.c,{callId:c.task+'-'+step,kind:'text',model:cfg.model.id,usage:result.usage||{},actual:personal?null:result.actual??null,estimated:null});report('model_ok',result.usage?.total_tokens);}});}
-  catch(err){if(!x.parts.length||c.signal.aborted)throw err;answer='本次说明未能完成，以下是已准备好的内容。';}
+  catch(err){
+   if(x.attempted&&!c.signal.aborted&&['LIMIT','REVIEW_LIMIT','REVIEW_INCOMPLETE'].includes(err.code)){
+    const cause=err.code==='LIMIT'?'本轮已达到调用或用量限制':err.code==='REVIEW_LIMIT'?'三次试稿均未通过复核':'看图复核未完成';
+    return send(cause+'，没有发出试稿。');
+   }
+   if(x.attempted||!x.parts.length||c.signal.aborted||err.name==='TimeoutError')throw err;answer='本次说明未能完成，以下是已准备好的内容。';
+  }
+  if(x.attempted&&!x.selected)return send('这次没能完成看图复核，试稿没有发出。');
   c=x.c;await check(c);
   const {text:prose,labels}=unpack(answer);answer=prose;
-  const intro={...textPart(answer),suggestions:labels,version:c.project?(await projects.project(c)).head:''};
+  if(x.masked)answer+='\n仅复核了版式，照片已遮挡，请人工核对原图。';
+   const intro={...textPart(x.browseText&&!x.parts.length&&!x.changed?answer+'\n\n'+x.browseText:answer),suggestions:labels,version:c.project?(await projects.project(c)).head:''};
   const standalone=cfg.interactive&&x.parts.length===2&&x.parts[0].kind==='image'&&x.parts[1].kind==='card'&&['待核稿','提交审核'].includes(x.parts[0].ref?.title);
   const result=await out.send(c,standalone?x.parts:[intro,...x.parts]);
   if(c.project!==state.project){state.groups=[];state.turns=[];}state.project=c.project;
   if(result.items.length)state.groups=[...state.groups,{project:c.project,items:result.items}].slice(-4);
   if(result.ok)state.turns=[...state.turns,{user:text,answer:standalone?x.parts[1].card.header?.title?.content||'请看审稿卡。':answer}].slice(-12);
   await persist();report(result.ok?'reply_ok':'reply_partial');return result;
+ }
+ async function timeoutNotice(c,q){
+  if(closed||q.active.signal.aborted)return;
+  report('job_timeout');
+  return out.send({...c,task:hash('timeout',c.task),signal:AbortSignal.any([q.active.signal,AbortSignal.timeout(10000)])},[textPart('这次处理超时了，未自动重试。请先核对最新稿件和回执。')]);
  }
  function receive(event){try{
   const m=event?.message,s=event?.sender; if(closed||ending||s?.sender_type!=='user'||!['p2p','group'].includes(m?.chat_type))return;
@@ -185,8 +221,10 @@ function runtime({cfg,db,transport,stop=()=>{},report=()=>{},now=Date.now,call,s
   if(kind==='pause')q.pauseRequested=true;
   if(kind==='end')ending=true;if(urgent){q.generation++;q.active?.abort();clean(c.session);editor.revoke(c);}const turn=q.generation;q.pending++;
   q.tail=q.tail.then(async()=>{
-   if(closed||turn!==q.generation)return;const ac=q.active=new AbortController();c.signal=AbortSignal.any([ac.signal,AbortSignal.timeout(240000)]);
-   try{await processJob({c,q,text,kind,body,photo,parent:m.parent_id});}catch(e){if(c.signal.aborted)return;report('job_error',e.code||'FAILED');
+    if(closed||turn!==q.generation)return;const ac=q.active=new AbortController();c.signal=AbortSignal.any([ac.signal,AbortSignal.timeout(queueLimit)]);
+    try{await processJob({c,q,text,kind,body,photo,parent:m.parent_id});}catch(e){
+     if(e.name==='TimeoutError'||c.signal.reason?.name==='TimeoutError')return await timeoutNotice(c,q);
+     if(c.signal.aborted)return;report('job_error',e.code||'FAILED');
     if(e.code!=='DENIED')await out.send({...c,task:c.task+'-error'},[textPart(kind==='image'?'图片未能读取，请检查图片或发送较小的 JPG、PNG。':'这次处理没有完整完成。已提交的动作不会自动重试，请先核对当前结果。')]);
    }finally{q.active=null;if(kind==='end')stop();}
   }).catch(()=>report('reply_failed')).finally(()=>q.pending--);
@@ -229,9 +267,10 @@ function runtime({cfg,db,transport,stop=()=>{},report=()=>{},now=Date.now,call,s
   ensure(q.pending<12);q.pending++;report('action_received');
   q.tail=q.tail.then(async()=>{
    if(closed||turn!==q.generation)return;
-   q.active=new AbortController();c.signal=AbortSignal.any([q.active.signal,AbortSignal.timeout(240000)]);
+    q.active=new AbortController();c.signal=AbortSignal.any([q.active.signal,AbortSignal.timeout(queueLimit)]);
     try{const result=await act(c,value,q);report(result?.ok===false?'reply_partial':'action_ok');}
-   catch(e){report('action_rejected');if(!cfg.interactive||c.signal.aborted||e.code==='DENIED')return;
+    catch(e){report('action_rejected');if(e.name==='TimeoutError'||c.signal.reason?.name==='TimeoutError')return await timeoutNotice(c,q);
+     if(!cfg.interactive||c.signal.aborted||e.code==='DENIED')return;
     const reason=({USED:'这张卡已经用过了，请看最新回复。',STALE:'稿件已经变了，请打开最新一版再操作。',EXPIRED:'这次选择已过期。请发“重新打开画布”或“重新审稿”。',PAUSED:'智能对话已暂停，发“开启智能对话”后再试。'})[e.code]||'这一步没能完成。请先查看最新稿件和回执，未自动重试。';
     await out.send({...c,task:hash('notice',c.task)},[textPart(reason)]);
    }finally{q.active=null;}

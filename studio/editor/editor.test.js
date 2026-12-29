@@ -13,6 +13,19 @@ async function serverFor(t,opts={}){
  async function launch(){const ticket=new URL(editor.issue(ctx,'v1')).hash.slice(1);const res=await post('/editor/start',{ticket});assert.equal(res.status,200);const {target}=await res.json();const cookie=res.headers.get('set-cookie').split(';')[0];return {ticket,cookie,target,api:(path,value={},args)=>post(target+path,value,cookie,args)};}
  return {editor,origin,post,launch};
 }
+test('路径渐变与描边可改色，保留蒙版，拒绝注入或偷改渐变角度',async t=>{
+ const gradient={type:'linear',colors:['#111111','#778899'],angle:30},mask={d:'M0 0 L100 0 L0 100 Z'};
+ const source=create({layers:[{id:'shape',type:'path',box:{x:10,y:10,w:300,h:300},d:'M0 0 H100 V100 H0 Z',style:{fill:'#ffffff',stroke:'#111111',gradient,mask}}]});
+ let saved;
+ const {launch}=await serverFor(t,{load:()=>source,save:(_,args)=>{saved=patch(source,args.ops);return {version:'v2'};}});
+ const {api}=await launch();
+ const body=style=>({baseVersion:'v1',requestId:'color-test',ops:[{op:'setStyle',layer:'shape',style}],comments:[]});
+ for(const style of [{gradient:{...gradient,angle:1}},{stroke:'url(https://example.invalid)'},{gradient:{...gradient,colors:['#123456','<script>']}}])assert.equal((await api('preview',body(style))).status,400);
+ const style={gradient:{...gradient,colors:['#123456','#ff4433']},stroke:'#ff0000'};
+ assert.equal((await api('preview',body(style))).status,200);
+ assert.equal((await api('save',body(style))).status,200);
+ assert.deepEqual(saved.layers[0].style,{...source.layers[0].style,...style});
+});
 test('企业登录绑定当前浏览器、账号及租户，回调不可重放或在撤权后完成',async t=>{
  const origin='https://canvas.example.invalid';let actor='a',tenant='dept',calls=0,revoking=false;
  const login=feishuLogin({appId:'cli_demo',appSecret:'synthetic',fetchImpl:async(url,options)=>{

@@ -11,14 +11,15 @@ const files = {
   admin: 'index.js index.test.js API.md',
   eval: 'index.js index.test.js adapter.js adapter.test.js deployment.js policy.example.json API.md DEPLOY.md',
   release: 'index.js index.test.js API.md',
-  design: 'API.md index.js document.js art.js render.js qa.js export.js design.test.js vector.js pixels.js freeform.test.js',
+  design: 'API.md index.js document.js art.js render.js qa.js export.js design.test.js vector.js pixels.js freeform.test.js effects.test.js import-svg.js import-svg.test.js',
   editor: 'API.md index.js app.js app.html app.css editor.test.js',
   ledger: 'API.md index.js index.test.js gateway.js service.js service.test.js',
   memory: 'API.md index.js memory.test.js skills.js skills.test.js vision.js benchmark.js benchmark.test.js',
-  search: 'API.md index.js transport.js search.test.js index.test.js',
+  search: 'API.md index.js transport.js catalog.js search.test.js index.test.js',
   store: 'API.md index.js schema.sql recovery.js guards.js store.test.js',
 };
 const allowed = new Set(Object.entries(files).flatMap(([folder, names]) => names.split(' ').map(name => folder ? `${folder}/${name}` : name)));
+allowed.add('review-fixture.js');
 const required = ['package.json', 'package-lock.json', 'gateway.js', 'runtime.js', 'outbox.js', 'actions.js', 'tools.js', 'model.js', 'identity.md', 'config.js',
   'projects.js', 'material.js', 'feishu.js', ...Object.keys(files).filter(Boolean).map(k => `${k}/index.js`)];
 const blocked = [

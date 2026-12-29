@@ -5,7 +5,7 @@ const sharp=require('sharp');
 const QR=require('qrcode');
 const {check,number,validate,visible}=require('./document');
 const {artwork}=require('./art');
-const {vector}=require('./vector');
+const {vector,textPaint,paintLayer}=require('./vector');
 
 const escape=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const LIMIT=24e6;
@@ -53,9 +53,9 @@ async function pageFor(doc,opts,run){
     const png=await sharp(normal.data).resize({width:Math.ceil(w*scale),height:Math.ceil(h*scale),fit:'inside',withoutEnlargement:true}).png().toBuffer();
     srcs.set(id,{src:'data:image/png;base64,'+png.toString('base64'),w:normal.info.width,h:normal.info.height});
   }
-  const elements=[];
+  const elements=[],byId=new Map(doc.layers.map(l=>[l.id,l]));
   for(const l of [...doc.layers].sort((a,b)=>a.z-b.z)){
-    if(!visible(doc,l))continue;
+    if(!visible(doc,l,byId))continue;
     const {style:s,box:b}=l;
     let inner='',css=`left:${b.x}px;top:${b.y}px;width:${b.w}px;height:${b.h}px;transform:rotate(${l.rotation}deg);border-radius:${s.radius??0}px;`;
     css+=`opacity:${s.opacity??1};`;
@@ -63,10 +63,12 @@ async function pageFor(doc,opts,run){
       const family=s.font==='serif'?`'Songti SC','Noto Serif CJK SC',`:'';
       css+=`display:flex;align-items:center;font-family:${family}'PingFang SC','Noto Sans CJK SC',sans-serif;font-size:${s.fontSize}px;font-weight:${s.weight??500};color:${s.fill};text-align:${s.align??'left'};letter-spacing:${s.spacing??0}px;`;
       css+=`align-items:${s.valign==='top'?'flex-start':s.valign==='bottom'?'flex-end':'center'};`;
-      inner=`<span style="line-height:${s.lineHeight??1.13}">${escape(l.text)}</span>`;
+      inner=`<span style="line-height:${s.lineHeight??1.13};${textPaint(l)}">${escape(l.text)}</span>`;
+      const {defs}=paintLayer(l);
+      if(defs)inner+=`<svg style="display:none"><defs>${defs}</defs></svg>`;
     }else if(l.type==='art')inner=artwork(doc.theme,doc.palette);
     else if(l.type==='image')inner=`<img style="object-fit:${l.crop??'cover'}" src="${srcs.get(l.assetRef).src}"/>`;
-    else if(l.type==='path'||l.type==='rect'&&(s.gradient||s.stroke))inner=vector(l);
+    else if(l.type==='path'||l.type==='rect'&&(s.gradient||s.stroke||s.blur||s.glow||s.mask||s.texture))inner=vector(l);
     else if(l.type==='rect')css+=`background:${s.fill};`;
     else {
       const src=await QR.toDataURL(l.text,{errorCorrectionLevel:'M',margin:4,width:Math.min(2048,Math.max(300,Math.round(b.w*scale*2)))});

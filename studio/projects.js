@@ -13,6 +13,15 @@ const defaultRights={store:true,view:true,edit:true,commercial:false,publish:fal
 const visibleQr=doc=>doc.layers.filter(l=>l.type==='qr'&&!l.hidden);
 function can(c,...roles){return roles.some(r=>c.roles.includes(r));}
 async function thumb(buffer,width=384){return sharp(buffer,{limitInputPixels:40000000}).rotate().resize(width,width,{fit:'inside',withoutEnlargement:true}).flatten({background:'white'}).jpeg({quality:82}).toBuffer();}
+// Re-render from layer geometry. Never sample, blur or resize a restricted photo for the model.
+async function layoutProof(doc){
+ const layers=doc.layers.map(l=>{
+  if(l.type!=='image')return l;
+  const {assetRef,crop,...box}=l;
+  return {...box,type:'rect',style:{fill:'#B9BEC6'}};
+ });
+ return thumb(await design.render({...doc,assets:{},layers},{draft:true}),1280);
+}
 function projects({db,may,check}){
  async function project(c){const p=(await db.get(c,'project',c.project))?.value;ensure(p,'PROJECT');return p;}
  async function start(c,title){
@@ -64,7 +73,7 @@ function projects({db,may,check}){
    return value.rights;
   });
  }
- async function save(c,{doc,spec,baseVersion='',ops=[],comments=[],reason='新稿',requestId,restore,referenceIds=[]}){
+  async function prepare(c,{doc,spec,baseVersion='',ops=[],comments=[],reason='新稿',requestId,restore,referenceIds=[]},trial=false){
   ensure(c.project&&can(c,'owner','editor'),'DENIED');await check(c);
   ensure(Array.isArray(ops)&&Array.isArray(comments)&&comments.length<=50&&Array.isArray(referenceIds)&&referenceIds.length<=64&&referenceIds.every(k=>typeof k==='string'&&k.length<=256),'INVALID');
   ensure(typeof reason==='string'&&reason.length<=2048&&(!requestId||typeof requestId==='string'&&requestId.length<=256),'INVALID');
@@ -83,7 +92,7 @@ function projects({db,may,check}){
   }
   if(restore){const original=await load(c,restore);doc=original.doc;parents.add(restore);referenceIds=original.referenceIds||[];}
   if(ops.length){
-   ensure(base&&ops.length<=64,'BASE');const versions=Object.create(null);
+    ensure(base&&ops.length<=512,'BASE');const versions=Object.create(null);
    for(const op of ops)if(op.op==='copy'){versions[op.version]=(await load(c,op.version)).doc;parents.add(op.version);}
    doc=design.patch(base.doc,ops,{versions});
    referenceIds=[...new Set([...(base.referenceIds||[]),...referenceIds])];
@@ -97,12 +106,15 @@ function projects({db,may,check}){
    const {png,metrics}=await raster(doc,opts(c,{draft:true}));
    ensure(!metrics.layers.some(l=>l.overflow||l.clipped),'OVERFLOW');
    image=png;renderInfo={renderer:metrics.renderer,fonts:metrics.fonts,digest:digest(png)};}
-  await check(c);
-  const zone=localScope(c);
-  const result=await db.transaction(c,async tx=>{
+   async function commit(){
+   await check(c);
+   if(trial)ensure(await may(c,'save',{asset:{rights}}));
+   const zone=localScope(c);
+   const result=await db.transaction(c,async tx=>{
    const retry=await tx.get(c,'revision-request',key);if(retry)return replay(retry);
    const current=await tx.get(c,'project',c.project);ensure(current,'PROJECT');
-   const conflict=current.value.head!==baseVersion;
+    const conflict=current.value.head!==baseVersion;
+    if(trial)ensure(!conflict,'STALE');
    if(doc){
     for(const dep of dependencies){
      const source=(await tx.get(c,'asset',dep))?.value;
@@ -117,8 +129,13 @@ function projects({db,may,check}){
    for(const co of comments)await tx.put(c,'comment',id('mark'),{version:baseVersion,project:c.project,layer:co.layer||null,rect:co.rect,text:co.text,actor:c.actor,createdAt:Date.now()},{scope:zone,ifRev:0});
    const saved={version:v,conflict};await tx.put(c,'revision-request',key,{fingerprint,result:saved},{scope:zone,ifRev:0});return saved;
   });
-  return result;
- }
+   return result;
+   }
+   // Keep the exact reviewed pixels outside the version graph and search index until approved.
+   return trial?{image,doc,rights,commit}:commit();
+  }
+  const save=(c,args)=>prepare(c,args);
+  const trial=(c,args)=>prepare(c,args,true);
  async function proof(tx,c,v,doc){
   const refs=[];
   for(const key of Object.keys(doc.assets)){
@@ -174,6 +191,6 @@ function projects({db,may,check}){
   save:(c,input)=>save(c,{...input,reason:'画布编辑'}),render:(c,doc)=>design.render(doc,opts(c,{draft:true})),
    upload:async(c,{buffer,mime})=>({id:await cache(c,buffer,'画布上传素材','',{mime,source:'用户本次授权上传',index:false,upload:true})})
  };}
- return {project,start,load,asset,opts,cache,save,sign,review,deliver,editorCallbacks,approvals,grant};
+  return {project,start,load,asset,opts,cache,save,trial,sign,review,deliver,editorCallbacks,approvals,grant};
 }
-module.exports={projects,id,can,scope,thumb};
+module.exports={projects,id,can,scope,thumb,layoutProof};

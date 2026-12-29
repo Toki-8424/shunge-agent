@@ -13,7 +13,8 @@ async function review(doc,opts={}){
   const {w,h,dpi,bleed}=doc.canvas;
   if(!metrics.fonts.some(name=>['PingFang SC','Noto Sans CJK SC'].includes(name)))issue('FONT','没有检测到受支持的中文字体');
   if(doc.layers.some(l=>l.style.font==='serif')&&!metrics.fonts.some(f=>f.includes('Serif')||f==='Songti SC'))issue('FALLBACK','宋体缺失，已回退无衬线中文字体，需核对版式',undefined,'warning');
-  const layers=doc.layers.filter(l=>visible(doc,l)).sort((a,b)=>a.z-b.z);
+  const all=new Map(doc.layers.map(l=>[l.id,l]));
+  const layers=doc.layers.filter(l=>visible(doc,l,all)).sort((a,b)=>a.z-b.z);
   const byId=new Map(layers.map(l=>[l.id,l]));
   if(!layers.length)issue('EMPTY','没有可见图层');
   if(doc.theme!=='swatches'&&!layers.some(l=>l.type==='text'&&l.text.trim()))issue('NO_TEXT','没有可见文案');

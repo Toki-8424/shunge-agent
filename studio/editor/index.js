@@ -35,12 +35,21 @@ function commentsFor(comments,doc,version){
   });
 }
 function safeOps(ops,doc,session){
-  check(Array.isArray(ops)&&ops.length<=200);
+  check(Array.isArray(ops)&&ops.length<=512);
   const choices={replaceText:['value'],setBox:['box'],setStyle:['style'],replaceImage:['assetRef'],hide:['value'],lock:['value']};
   for(const op of ops){
     check(record(op)&&own(choices,op.op)&&doc.layers.some(l=>l.id===op.layer));
     check(Object.keys(op).every(k=>k==='layer'||k==='op'||choices[op.op].includes(k)));
-    if(op.op==='setStyle')check(record(op.style)&&Object.keys(op.style).every(k=>['fill','fontSize','align','weight'].includes(k)));
+    if(op.op==='setStyle'){
+      check(record(op.style)&&Object.keys(op.style).every(k=>['fill','fontSize','align','weight','gradient','stroke'].includes(k)));
+      const old=doc.layers.find(l=>l.id===op.layer).style;
+      if(own(op.style,'stroke'))check(old?.stroke&&/^#[0-9a-f]{6}$/i.test(op.style.stroke));
+      if(own(op.style,'gradient')){
+        const g=op.style.gradient;
+        check(old?.gradient&&record(g)&&Array.isArray(g.colors)&&g.colors.length===old.gradient.colors.length&&g.colors.every(v=>/^#[0-9a-f]{6}$/i.test(v)));
+        check(JSON.stringify({...g,colors:[]})===JSON.stringify({...old.gradient,colors:[]}));
+      }
+    }
     if(op.op==='setBox')check(record(op.box)&&Object.keys(op.box).every(k=>['x','y','w','h'].includes(k)));
     if(op.op==='replaceImage')check(session.uploads.has(op.assetRef),403,'DENIED');
     if(op.op==='lock')check(op.value===true,403,'DENIED');

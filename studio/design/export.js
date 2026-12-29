@@ -23,7 +23,16 @@ async function editableSvg(doc,opts={}){
         group.setAttribute('opacity',s.opacity||'1');root.appendChild(group);
         if(parseFloat(s.borderRadius)>0){const clip=node('clipPath',{id:'clip-'+el.dataset.layer});clip.appendChild(node('rect',{width:w,height:h,rx:parseFloat(s.borderRadius)}));root.appendChild(clip);group.setAttribute('clip-path',`url(#${clip.id})`);}
         const img=el.querySelector('img'),text=el.querySelector('span'),art=el.querySelector('svg');
-        if(art){const v=art.cloneNode(true);for(const item of v.querySelectorAll('[id]')){const old=item.id;item.id=group.id+'-'+old;for(const target of v.querySelectorAll('[fill],[clip-path]'))for(const k of ['fill','clip-path']){if(target.getAttribute(k)==='url(#'+old+')')target.setAttribute(k,'url(#'+item.id+')');}}v.setAttribute('width',w);v.setAttribute('height',h);group.appendChild(v);}
+        if(art&&!text){
+          const v=art.cloneNode(true);
+          for(const item of v.querySelectorAll('[id]')){
+            const old=item.id;item.id=`svg-${root.childElementCount}-${old}`;
+            for(const target of v.querySelectorAll('[fill],[clip-path],[mask],[filter]'))for(const k of ['fill','clip-path','mask','filter']){
+              if(target.getAttribute(k)==='url(#'+old+')')target.setAttribute(k,'url(#'+item.id+')');
+            }
+          }
+          v.setAttribute('width',w);v.setAttribute('height',h);group.appendChild(v);
+        }
         else if(img)group.appendChild(node('image',{width:w,height:h,href:img.src,preserveAspectRatio:'xMidYMid '+(img.style.objectFit==='cover'?'slice':'meet')}));
         else if(text&&text.firstChild){
           el.style.transform='none';
@@ -34,6 +43,10 @@ async function editableSvg(doc,opts={}){
             const p=r.getBoundingClientRect();if(!rows.length||Math.abs(rows.at(-1).y-p.y)>.5)rows.push({y:p.y,x:p.x,value:''});rows.at(-1).value+=c;
           }
           const label=node('text',{'font-family':s.fontFamily,'font-size':s.fontSize,'font-weight':s.fontWeight,'letter-spacing':s.letterSpacing,fill:s.color,'xml:space':'preserve'});
+          if(art){
+            const defs=art.querySelector('defs').cloneNode(true);group.appendChild(defs);
+            for(const item of defs.children)label.setAttribute(item.localName==='filter'?'filter':'fill',`url(#${item.id})`);
+          }
           for(const line of rows){const part=node('tspan',{x:line.x-x,y:line.y-y+parseFloat(s.fontSize)});part.textContent=line.value;label.appendChild(part);}
           group.appendChild(label);
         }else if(!text)group.appendChild(node('rect',{width:w,height:h,rx:parseFloat(s.borderRadius)||0,fill:s.backgroundColor}));
@@ -61,6 +74,7 @@ async function bundle(doc,opts={}){
   }
   const asset=async id=>cache.get(id);
   add('document.json',JSON.stringify(doc,null,2));
+  check(files['document.json'].bytes<=16*1024*1024,'主档超过 16 MB');
   add('preview.png',await render(doc,{asset}));
   add('editable.svg',await editableSvg(doc,{asset,rights:async id=>cache.has(id)}));
   if(opts.report)add('review.json',JSON.stringify(opts.report,null,2));
@@ -78,7 +92,7 @@ async function reopen(buf){
   const manifest=JSON.parse(await get('manifest.json',65536));
   check(manifest.format===1&&Object.keys(manifest.files).length===names.length-1,'清单不匹配');
   for(const name of names.filter(n=>n!=='manifest.json'))check(sha(await get(name,maxZip))===manifest.files[name]?.sha256,'文件校验失败');
-  const doc=validate(JSON.parse(await get('document.json',2*1024*1024)));
+  const doc=validate(JSON.parse(await get('document.json',16*1024*1024)));
   for(const key of ['editable.svg','preview.png','README.txt'])check(names.includes(key),'缺少交付组件');
   const cache=new Map();
   for(const id of Object.keys(doc.assets)){

@@ -1,8 +1,8 @@
 # 顺哥 · 飞书设计工作台
 
-**v0.7.0** 支持飞书图文卡片、连续点选、联网找参考、自由构图、浏览器画布和审稿交付。可以从一句「招生直播海报，先给我两个方向选」开始。
+**v0.8.0** 支持高清设计参考、可编辑 SVG 绘图和看图复核。可以从一句「找几张校园开放日海报，重点看中文字排和学校品牌」开始。
 
-[新版安装与配置](studio/README.md) · [下载工作台源码包](https://github.com/Toki-8424/shunge-agent/releases/tag/v0.7.0) · [更新日志](CHANGELOG.md)
+[新版安装与配置](studio/README.md) · [下载 v0.8.0 仓库源码](https://github.com/Toki-8424/shunge-agent/archive/refs/tags/v0.8.0.zip) · [更新日志](CHANGELOG.md)
 
 新版在 `studio/` 中独立安装。下面的根目录脚本和示例适用于旧版，请勿同时启动两套飞书网关。
 

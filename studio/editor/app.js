@@ -10,7 +10,7 @@ async function api(action,data={},image=false){
   return image?res.blob():res.json();
 }
 const labels={title:'主标题',subtitle:'副标题',school:'学校',action:'行动提示',location:'地点',date:'日期',hero:'主画面',qr:'二维码',background:'背景'};
-const names={image:'图片',rect:'色块',text:'文本',qr:'二维码',art:'插画'};
+const names={image:'图片',rect:'色块',path:'矢量路径',text:'文本',qr:'二维码',art:'插画'};
 let original,doc,current,version,canUpload,prior=[],changes=[],cursor=0,marks=[],mode='edit',region,drag,done=false,saving=false,invalid=false;
 let originalUrl,editedUrl,rendering=false,pending=false,serial=0,requestId,timer,renderTask,reviewed=false,saved=false,branch=false,typing=false;
 const live=$('local'),uploads=new Map();
@@ -30,7 +30,8 @@ function fit(){
 }
 // Compose a temporary, non-exportable frame from the authorized preview and layer data.
 function localFrame(){
-  live.hidden=!originalUrl||mode!=='edit'||!(pending||rendering||drag?.box||invalid);
+  // Keep the last full server render visible for effects that CSS cannot reproduce.
+  live.hidden=!originalUrl||mode!=='edit'||!(pending||rendering||drag?.box||invalid)||doc.layers.some(l=>!l.hidden&&(l.type==='path'||['mask','texture','glow','gradient','blur'].some(k=>l.style?.[k])));
   if(live.hidden)return;
   const {w,h}=doc.canvas;
   live.style.width=w+'px';live.style.height=h+'px';live.style.setProperty('--badge',Math.max(12,w*.023)+'px');
@@ -94,7 +95,16 @@ function update(){
   $('hint').textContent=mode==='compare'?'当前显示初始原稿，回到修改稿后继续编辑。':l.lock?'此图层已锁定，可以在原稿上标注修改意见。':'点选图层后拖动位置，拖动右下角调整大小。';
   $('copy').hidden=$('font').hidden=l.type!=='text';$('text').value=l.text||'';
   $('fontSize').value=l.style?.fontSize||32;$('align').value=l.style?.align||'left';
-  $('colorGroup').hidden=!['rect','text'].includes(l.type);$('color').value=/^#[0-9a-f]{6}$/i.test(l.style?.fill)?l.style.fill:'#142e39';
+  $('colorGroup').hidden=!['rect','text','path'].includes(l.type)||!!l.style?.gradient||l.style?.fill==='none';$('color').value=/^#[0-9a-f]{6}$/i.test(l.style?.fill)?l.style.fill:'#142e39';
+  $('paintColors').replaceChildren();
+  function paint(label,value,style){
+    const el=document.createElement('label'),input=document.createElement('input');
+    el.textContent=label;input.type='color';input.value=value;input.onchange=()=>apply({op:'setStyle',style:style(input.value)});
+    el.append(input);$('paintColors').append(el);
+  }
+  if(l.style?.stroke)paint('描边颜色',l.style.stroke,stroke=>({stroke}));
+  const g=l.style?.gradient;
+  g?.colors.forEach((v,i)=>paint('渐变颜色 '+(i+1),v,color=>({gradient:{...g,colors:g.colors.with(i,color)}})));
   $('replace').hidden=!canUpload||!['art','image'].includes(l.type);
   for(const k of ['x','y','w','h'])$(k).value=Math.round(l.box[k]);
   $('hide').textContent=l.hidden?'显示图层':'隐藏图层';
@@ -145,7 +155,7 @@ function changed(input=false){
 }
 function append(step){
   if(saving||done)return;
-  if(cursor>=180){status('请先提交这一批修改。',true);return;}
+  if(cursor>=512){status('请先提交这一批修改。',true);return;}
   changes.splice(cursor);changes.push(step);cursor++;changed();
 }
 function apply(op){if(mode==='edit'&&!layer().lock)append({op:{...op,layer:current}});}
@@ -161,7 +171,7 @@ function wire(){
   $('text').oninput=()=>{
     if(saving||mode!=='edit'||layer().lock)return;
     if(typing)cursor--;
-    if(cursor>=180){$('text').value=layer().text;return status('请先保存这一批修改。',true);}
+    if(cursor>=512){$('text').value=layer().text;return status('请先保存这一批修改。',true);}
     changes.splice(cursor);changes.push({op:{op:'replaceText',layer:current,value:$('text').value}});cursor++;typing=true;changed(true);
   };
   $('text').onblur=()=>{typing=false;};
@@ -189,7 +199,7 @@ function wire(){
   $('comment').oninput=toggleButtons;
   $('add').onclick=()=>{
     const text=$('comment').value.trim();if(!region||!text)return;
-    if(marks.length>=50||cursor>=180)return status('请先提交这一批修改。',true);
+    if(marks.length>=50||cursor>=512)return status('请先提交这一批修改。',true);
     const selected=hit({x:region.x+region.w/2,y:region.y+region.h/2},original);
     const comment={text,version,layer:selected?.id||null,rect:region};region=null;$('comment').value='';append({comment});
   };

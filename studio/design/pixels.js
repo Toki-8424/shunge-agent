@@ -33,12 +33,17 @@ async function inspectInk(page,metrics,raw,doc){
   }
   for(const group of groups){
     const ids=group.map(m=>m.id);
+    const hasEffects=group.some(m=>{const s=byId.get(m.id).style;return s.gradient||s.blur||s.glow;});
     const capture=async mode=>{
       await page.evaluate(({ids,mode})=>{
         document.body.style.backgroundColor=mode==='mask'?'black':'white';
         for(const el of document.querySelectorAll('.layer')){
           el.dataset.before??=el.style.cssText;el.style.cssText=el.dataset.before;
+          const span=el.querySelector('span');
+          if(span){span.dataset.before??=span.style.cssText;span.style.cssText=span.dataset.before;}
           if(!ids.includes(el.dataset.layer)){if(mode==='mask')el.style.visibility='hidden';continue;}
+          if(mode!=='bg'){span.style.backgroundImage='none';span.style.color='inherit';span.style.filter='none';}
+          if(mode==='white'||mode==='black')el.style.color=mode;
           if(mode==='mask'){el.style.color='white';el.style.opacity='1';}
           if(mode==='bg')el.style.visibility='hidden';
           if(mode==='probe')el.style.color=parseInt(el.style.color.match(/\d+/)[0],10)<128?'white':'black';
@@ -46,14 +51,15 @@ async function inspectInk(page,metrics,raw,doc){
       },{ids,mode});
       return rgb(await page.screenshot({type:'png',timeout:15000}));
     };
-    const bg=await capture('bg'),probe=await capture('probe'),mask=await capture('mask');
+    const bg=await capture('bg'),probe=await capture(hasEffects?'black':'probe');
+    const white=hasEffects?await capture('white'):output,mask=await capture('mask');
     for(const m of group){
-      const s=byId.get(m.id).style,b=m.bounds,red=parseInt(s.fill.slice(1,3),16),delta=Math.max(red,255-red);
+      const s=byId.get(m.id).style,b=m.bounds,red=parseInt(s.fill.slice(1,3),16),delta=hasEffects?255:Math.max(red,255-red);
       const required=m.fontSize*390/w>=18?3:4.5;
       let ink=0,low=0,covered=0,min=Infinity;
       for(let y=Math.max(0,b.y);y<Math.min(h,b.bottom);y++)for(let x=Math.max(0,b.x);x<Math.min(w,b.right);x++){
         const k=(y*w+x)*3,a=mask[k]/255;if(a<.55)continue;
-        if(Math.abs(output[k]-probe[k])<delta*a*(s.opacity??1)*.3)covered++;
+        if(Math.abs(white[k]-probe[k])<delta*a*(s.opacity??1)*.3)covered++;
         // Chromium adjusts edge coverage by ink color. Use only the solid core
         // for contrast, while keeping antialiased edges for occlusion checks.
         if(a<.98)continue;

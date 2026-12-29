@@ -22,8 +22,8 @@ function split(text){
 function reference(r,slot){
   ensure(id(r.id),'ASSET');
   const external=r.public===true;
-  if(external&&!r.licensed)ensure(/^https:\/\/www\.sucai999\.com\/sucai\/\d{1,12}\.html$/.test(r.url)&&r.permissions?.preview!==false,'SOURCE');
-  const item={slot,id:r.id,title:clean(r.title)||'图片',source:external?'www.sucai999.com':clean(r.source)||'项目素材',
+  if(external&&!r.licensed)ensure(require('./search').isPreviewUrl(r.url)&&r.permissions?.preview!==false,'SOURCE');
+  const item={slot,id:r.id,title:clean(r.title)||'图片',source:external?new URL(r.url).hostname:clean(r.source)||'项目素材',
     public:external,url:external?r.url:'',query:clean(r.query,120),version:clean(r.version,256),
     rights:clean(r.rights,240),partial:r.partial===true,matched:Array.isArray(r.matched)?r.matched.slice(0,8).map(t=>clean(t,30)):[],
     status:'pending',delivered:false};
@@ -86,7 +86,8 @@ function decorateJobs(jobs,items,{images=[],footerButtons=[]}={}){
       job.kind='card';delete job.text;
     }else if(job.kind==='image'){
       const r=items[job.slot-1],detail=r?images[job.slot-1]:null;
-       const title=r?(r.version&&!r.public&&r.source==='原创草稿'?`方案 ${r.slot} · ${r.title.slice(0,36)}`:`第${r.slot}张${r.partial?'（近似参考）':''} · ${r.title}`):'作品预览';
+      const draft=r?.version&&!r.public&&r.source==='原创草稿';
+      const title=draft?`方案 ${r.slot}`+(intro.startsWith(r.title)?'':` · ${r.title.slice(0,36)}`):r?`第${r.slot}张${r.partial?'（近似参考）':''} · ${r.title}`:'作品预览';
       const elements=[paragraph(title),{tag:'img',img_key:'__SG_IMAGE__',alt:plain(title),mode:'fit_horizontal',preview:true}];
       if(intro)elements.push(paragraph(intro));
       if(detail?.caption?.trim()&&detail.caption.trim()!==intro)elements.push(paragraph(detail.caption.trim()));
@@ -94,6 +95,7 @@ function decorateJobs(jobs,items,{images=[],footerButtons=[]}={}){
         const url=r.url.replaceAll('(','%28').replaceAll(')','%29');
         elements.push({tag:'note',elements:[{tag:'lark_md',content:`[查看原作 · ${r.source}](${url})`},
           plain(r.licensed?'仅限当前会话预览':'仅供本人学习欣赏，不得另存、商用或发布。')]});
+        if(job===lastPicture&&job.links?.length)elements.push({tag:'note',elements:[{tag:'lark_md',content:'继续浏览  '+job.links.map(l=>`[${l.title}](${l.url})`).join('  ')}]});
        }else if(r&&r.source!=='原创草稿')elements.push({tag:'note',elements:[plain('来源：'+r.source)]});
       elements.push(...actions(detail?.buttons));
       if(!lastText&&job===lastPicture)elements.push(...actions(footerButtons));
@@ -117,7 +119,8 @@ function plan(parts,interactive){
         const text=`第${slot}张${r.partial?'（近似参考）':''} · ${r.title}\n来源：${r.source}`+(r.public?'\n'+r.url+(r.licensed?'\n签约图库，仅限当前会话预览。':'\n仅限本人学习欣赏，不得另存、商用或发布。'):r.version?' · 版本 '+r.version:'');
         if(!interactive)jobs.push({kind:'text',text,caption:slot});
       }
-      jobs.push({kind:part.kind,buffer:Buffer.from(part.buffer),name:part.name,version:part.version,slot});
+      const links=part.links?.length?require('./search').browse({query:part.ref.query,origins:require('./search/transport').browseOrigins}).filter(l=>part.links.some(a=>a.url===l.url)).slice(0,4):undefined;
+      jobs.push({kind:part.kind,buffer:Buffer.from(part.buffer),name:part.name,version:part.version,slot,links});
     }
   }
   return {jobs,items};

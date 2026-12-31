@@ -20,7 +20,8 @@ function check(condition,msg,code='INVALID') {
 }
 function exact(o,keys){check(obj(o)&&Object.keys(o).every(k=>keys.includes(k)),'不支持的字段');}
 function validate(doc) {
-  exact(doc,['schema','canvas','theme','palette','layers','assets','fonts']);
+  exact(doc,['schema','canvas','theme','palette','layers','assets','fonts','styleId']);
+  if(Object.hasOwn(doc,'styleId'))check(typeof doc.styleId==='string'&&Object.hasOwn(require('../style-catalog').catalog,doc.styleId),'未知风格');
   check(doc.schema===1 && typeof doc.theme==='string'&&Object.hasOwn(THEMES,doc.theme),'主档版本或主题不支持');
   check(Array.isArray(doc.palette)&&doc.palette.length>=2&&doc.palette.length<=8&&doc.palette.every(color),'色板应为 2 至 8 个六位十六进制色值');
   exact(doc.canvas,['w','h','dpi','unit','colorSpace','bleed']);

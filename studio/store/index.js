@@ -27,7 +27,7 @@ function stamp(ctx) {
   if(project!=='')check(project);
   if(!Array.isArray(roles)||!Array.isArray(audience)||!audience.includes(actor)||!same(audience,audience)||!Number.isSafeInteger(aclRev)||aclRev<1)error('DENIED');
   check(...roles,...audience);
-  return {tenant,space,actor,chat,project,roles:[...roles],audience:[...audience],aclRev,chatType};
+  return {tenant,space,actor,chat,project,roles:[...roles],audience:[...audience],aclRev,chatType,team:ctx.team===true};
 }
 function validateDirectory(d) {
   check(d?.tenant,d?.space);
@@ -42,16 +42,23 @@ function validateDirectory(d) {
   if(d.privateChats!==undefined && (!Array.isArray(d.privateChats)||!d.privateChats.every(c=>Object.hasOwn(d.chats,c)&&d.chats[c].length===1)))error('INVALID');
 }
 function verify(ctx,dir,strict) {
+  if(ctx.team!==(dir?.team===true)||ctx.team&&ctx.chatType!=='group')error('DENIED');
   if(!dir){if(strict)error('DENIED');return;}
   const {actor,chat,roles,audience,project,aclRev}=ctx;
   if(aclRev!==dir.aclRev || !Object.hasOwn(dir.members,actor) || !roles.every(r=>dir.members[actor].includes(r)) ||
      !Object.hasOwn(dir.chats,chat) || !same(dir.chats[chat],audience))error('DENIED');
   if(project && dir.projects && (!Object.hasOwn(dir.projects,project)||!audience.every(a=>dir.projects[project].includes(a))))error('DENIED');
 }
-function mayRead(ctx,row,dir) {
+function mayRead(ctx,row,dir,access) {
   if(row.tenant!==ctx.tenant)return false;
   if(row.scope==='tenant')return row.space===ORG && row.kind===ORG_KIND;
   if(row.space!==ctx.space)return false;
+  if(dir?.team){
+    if(row.chat!==ctx.chat)return false;
+    if(row.scope==='space')return row.actor===ctx.actor||access?.shared(row)===true;
+    if(row.scope==='project'&&(!access||!access.lead||row.actor!==ctx.actor&&
+      !['version','visual','asset',MEDIA,'comment'].includes(row.kind)))return false;
+  }
   if(row.scope==='private')return ctx.chatType!=='group' && ctx.audience.length===1 && row.actor===ctx.actor && row.chat===ctx.chat && (!dir?.privateChats || dir.privateChats.includes(ctx.chat));
   if(row.scope==='project')return !!ctx.project && ctx.project===row.project;
   return row.scope==='space';
@@ -198,6 +205,39 @@ async function openStore(opts={}) {
     const ctx=stamp(input);const initial=JSON.stringify(ctx);
     return run({...ctx,signal:input.signal}, async(q,dir)=>{
       verify(ctx,dir,strict);let open=true;
+      // Read the current grant under the same transaction lock as the protected operation.
+      const access=ctx.team?{created:new Set(),shared:row=>{
+        if(row.kind==='project'){
+          const p=read(row).value;
+          return p.shared===true||p.editors?.includes(ctx.actor)===true;
+        }
+        return row.kind==='team-brand'&&read(row).value.confirmed===true;
+      }}:null;
+      const readable=row=>mayRead(ctx,row,dir,access);
+      if(access&&ctx.project){
+        const parent=await item([ctx.tenant,ctx.space,'project',ctx.project]);
+        if(!parent||!readable(parent))error('DENIED');
+        access.lead=parent.actor;
+        access.edit=ctx.roles.includes('editor')&&read(parent).value.editors?.includes(ctx.actor)===true;
+      }
+      function writable(row,value){
+        if(!readable(row))return false;
+        if(!access||row.scope==='tenant')return true;
+        // A collaborator may advance only the head, and only to a version created here.
+        if(access.edit&&row.kind==='project'&&row.id===ctx.project&&value){
+          return access.created.has(value.head)&&encode({...read(row).value,head:value.head}).equals(encode(value));
+        }
+        if(row.actor!==ctx.actor)return false;
+        if(['version','signoff','comment','decision','feedback','revision-request','asset-license'].includes(row.kind)&&row.scope!=='project')return false;
+        if(row.kind==='team-brand')return ctx.roles.includes('owner');
+        if(row.scope!=='project'||access.lead===ctx.actor)return true;
+        if(!access.edit||value===undefined)return false;
+        if(row.kind==='feedback')return value.actor===ctx.actor&&value.project===ctx.project;
+        if(row.rev)return false;
+        if(row.kind==='decision')return value.action==='revise'&&value.actor===ctx.actor;
+        if(row.kind==='version')return value.id===row.id&&value.author===ctx.actor&&value.project===ctx.project;
+        return [MEDIA,'asset','visual','comment','revision-request'].includes(row.kind);
+      }
       function bind(c,kind,id,opts,internal=false){
         if(!open||JSON.stringify(stamp(c))!==initial)error('DENIED');alive(input);check(kind,id);
         if(!internal && kind===MEDIA)error('DENIED');
@@ -208,30 +248,32 @@ async function openStore(opts={}) {
       async function put(c,kind,id,value,opts={},media=false){
         const args=bind(c,kind,id,opts,media);const existing=await item(args);
         const row=existing||{tenant:args[0],space:args[1],kind,id,scope:opts.scope??'space',actor:ctx.actor,project:ctx.project,chat:ctx.chat,rev:0};
-        if(!mayRead(ctx,row,dir)||(opts.scope && row.scope!==opts.scope))error('DENIED');
+        if(!writable(row,value)||(opts.scope && row.scope!==opts.scope))error('DENIED');
+        if(access&&kind==='project'&&(row.scope!=='space'||value?.lead!==row.actor||value.id!==id||(!existing&&(value.shared||value.editors?.length))))error('DENIED');
         if(opts.ifRev!==undefined&&opts.ifRev!==row.rev)error('STALE');
         if(!existing&&await tomb(q,args))error('DELETED');
         if(kind==='visual' && value?.blobId && await tomb(q,[args[0],args[1],MEDIA,value.blobId]))error('DELETED');
         if(['feedback','decision'].includes(kind)&&value?.assetId&&await tomb(q,[args[0],args[1],'visual',value.assetId]))error('DELETED');
         row.rev++;const raw=media?value:encode(value);
         row.payload=keys.seal(signature(row),raw);await save(q,row);
+        if(access&&!existing&&kind==='version')access.created.add(id);
         return media?id:{id,value:JSON.parse(raw),rev:row.rev};
       }
       async function remove(c,kind,id,opts={},media=false){const args=bind(c,kind,id,opts,media);const row=await item(args);
         if(kind===ORG_KIND)error('DENIED');
-        if(!row||!mayRead(ctx,row,dir))return false;
+        if(!row||!writable(row))return false;
         if(opts.ifRev!==undefined&&opts.ifRev!==row.rev)error('STALE');
         await forget(q,args);if(media||kind==='visual')await cascade(q,ctx.tenant,ctx.space,id,media);return true;}
       const tx={
-        async get(c,k,id,o){const row=await item(bind(c,k,id,o));return row&&mayRead(ctx,row,dir)?read(row):null;},
-        async list(c,k,o){const args=bind(c,k,'-',o);return (await q(select+' AND kind=$3 ORDER BY created,id',args.slice(0,3))).filter(row=>mayRead(ctx,row,dir)).map(read);},
+        async get(c,k,id,o){const row=await item(bind(c,k,id,o));return row&&readable(row)?read(row):null;},
+        async list(c,k,o){const args=bind(c,k,'-',o);return (await q(select+' AND kind=$3 ORDER BY created,id',args.slice(0,3))).filter(readable).map(read);},
         put:(c,k,id,v,o)=>put(c,k,id,v,o),remove:(c,k,id,o)=>remove(c,k,id,o),
         async blob(c,bytes,mime='application/octet-stream',o={}){check(mime);if(!Buffer.isBuffer(bytes)||!bytes.length||bytes.length>128*1024*1024||mime.length>255)error('INVALID');
           const type=Buffer.from(mime,'utf8');if(type.length>255)error('INVALID');
           return put(c,MEDIA,randomUUID(),Buffer.concat([Buffer.from([type.length]),type,bytes]),{...o,ifRev:0},true);},
-        async readBlob(c,id){const row=await item(bind(c,MEDIA,id,{},true));if(!row||!mayRead(ctx,row,dir))return null;
+        async readBlob(c,id){const row=await item(bind(c,MEDIA,id,{},true));if(!row||!readable(row))return null;
           const raw=decrypt(row);return raw.subarray(raw[0]+1);},
-        async blobMeta(c,id){const row=await item(bind(c,MEDIA,id,{},true));if(!row||!mayRead(ctx,row,dir))return null;
+        async blobMeta(c,id){const row=await item(bind(c,MEDIA,id,{},true));if(!row||!readable(row))return null;
           const raw=decrypt(row);return {scope:row.scope,mime:raw.subarray(1,raw[0]+1).toString('utf8'),size:raw.length-raw[0]-1};},
         removeBlob:(c,id)=>remove(c,MEDIA,id,{},true),
       };

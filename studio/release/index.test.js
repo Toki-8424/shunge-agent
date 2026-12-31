@@ -21,7 +21,8 @@ async function fixture(t) {
     await fs.mkdir(join(dir, folder));
     await fs.writeFile(join(dir, folder, 'index.js'), 'module.exports={}');
   }
-  for (const f of ['gateway.js', 'runtime.js', 'outbox.js', 'actions.js', 'tools.js', 'model.js', 'identity.md', 'config.js', 'material.js', 'projects.js', 'feishu.js']) {
+  for (const f of ['gateway.js', 'runtime.js', 'outbox.js', 'actions.js', 'tools.js', 'model.js', 'identity.md', 'config.js', 'material.js', 'projects.js', 'feishu.js',
+    'group-brain.js', 'group-context.js', 'group-input.js', 'group-ocr.js', 'group-ocr.m', 'group-vision.js', 'style-catalog.js', 'style-runtime.js', 'style-session.js', 'team-binding.js', 'team-queue.js', 'team-tools.js', 'design/style.js']) {
     await fs.writeFile(join(dir, f), 'fixture');
   }
   const p = { name: 'fixture', version: '1.0.0', private: true, scripts: {}, dependencies: {} };

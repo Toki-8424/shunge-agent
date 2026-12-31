@@ -72,18 +72,30 @@ function toolkit(env){
  x.localEdit=x.hasBase&&(x.colorOnly||scope.targets.size>0||scope.excluded.size>0);
  const writing=n=>['create_draft','revise'].includes(n);
  x.workflow=()=>{
+  ensure(!x.styleStopped,'STYLE_STOPPED');
   ensure(x.rejected.size<3,'REVIEW_LIMIT');
-  if(x.pending)return {allow:n=>n==='review_draft',required:'试稿尚未发送。请根据刚才的试稿图片调用 review_draft 逐项复核。'};
+   if(x.pending)return {allow:n=>n==='review_draft',required:'试稿尚未发送。请根据刚才的试稿图片调用 review_draft 逐项复核。'};
+   if(x.styleChoice&&!x.selected)return {allow:n=>n==='create_draft'||n==='revise'&&x.hasBase&&x.styleChoice.styleId!=='free',required:'请提交实际试稿，并对照要求看图复核。'};
   if(x.rejected.size&&!x.selected)return {allow:n=>n==='create_draft'&&!x.localEdit||n==='revise'&&x.hasBase,required:x.hasBase?'退稿未交付。必须针对弱项返工，再次看图复核。':'首稿未保存，没有可修改版本。请用 create_draft 重新提交完整图层或 SVG。'};
   return {allow:n=>n!=='review_draft'&&!(x.selected&&writing(n))&&(n!=='revise'||x.hasBase)};
  };
  x.execute=async(name,args)=>{
+   if(x.c.team)ensure(require('./team-tools').permits(name,args),'DENIED');
   if(writing(name)&&!x.selected&&!x.pending){x.attempted=true;ensure(x.cfg.model.vision,'VISION_REQUIRED');}
   ensure(x.workflow().allow(name),'REVIEW_REQUIRED');
   if(x.localEdit)ensure(name!=='create_draft'&&!(name==='workspace'&&['new','open'].includes(args?.action)),x.colorOnly?'COLOR_ONLY':'LAYER_ONLY');
   const h=handlers.get(name);if(!h?.validate(args))parameterError(h);ensure(!/(?:"__proto__"|"constructor"|"prototype")\s*:/.test(JSON.stringify(args)),'PARAMETERS');
   ensure(!sensitive(writing(name)?screenDrawing(args):JSON.stringify(args)),'SENSITIVE');
-  await x.check(x.c);const result=await h.run(x,args);return result;
+   await x.check(x.c);
+   if(writing(name)&&x.styleChoice?.baseVersion&&x.styleChoice.styleId!=='free'){
+    // Never let model-proposed replacement copy or layer operations enter a style switch.
+    const {baseVersion,styleId}=x.styleChoice;
+    const base=await x.projects.load(x.c,baseVersion);
+    const doc=design.applyStyle(base.doc,styleId);
+    verifyStyleCopy(base.doc,doc);
+    return draft(x,{doc,baseVersion,referenceIds:base.referenceIds,reason:'保留文案，切换视觉风格'});
+   }
+   return h.run(x,args);
  };return x;
 }
 async function publicOrigins(x){
@@ -116,7 +128,16 @@ add('search_references','查高清参考。指名网站时用 site 限定站酷�
  ensure(!site||source==='web'&&!x.cfg.model.catalog,'SOURCE');
  if(source==='web'){
   ensure(query.length<=32&&/^[\p{Script=Han} A-Za-z]+$/u.test(query)&&!/(?:先生|女士|老师|同学|校长|联系人|地址|中学|小学|大学|有限公司|路口|小区|街道|省|市|区|县)/.test(query),'GENERIC_ONLY');
-  const catalog=x.cfg.model.catalog;
+   if(x.c.team){
+    // No network calls. Never forward arbitrary names or project text into search URLs.
+    const topics=query.match(/招生|校园|开放日|毕业|教育|开学|直播|海报|瑞士|网格|排版|字体|几何|品牌|网站|网页|动效|交互|画册|艺术节|文化|展览|设计/g);
+    const topic=[...new Set(topics||['设计'])].slice(0,4).join('');
+    browse=require('./search').browse({query:topic,site}).filter(r=>r.permissions.browse).slice(0,3);
+    ensure(browse.length,'SOURCE');
+    x.browseText='可在原站浏览，未读取或转载外站图片。\n'+browse.map(r=>r.title+' '+r.url).join('\n');
+    return data({matches:[],browse,next:'系统附上原站入口。结合主题建议关注哪些设计细节，不声称已查阅作品。'});
+   }
+   const catalog=x.cfg.model.catalog;
   if(catalog){
    ensure(await x.may(x.c,'search',{origin:new URL(catalog.endpoint).origin})&&await x.may(x.c,'preview'));
    rows=(await require('./search').licensed({...catalog,query,group:!x.c.privateChat,signal:x.c.signal})).map(r=>({...r,id:id('ref'),public:true,query}));
@@ -175,17 +196,33 @@ add('inspect','检查某一张已展示图或上传图。region为归一化x,y,w
 });
 add('workspace','列出或切换项目、查版本、图层和原版标注，跨项目先单独切换。',{action:choices('list','open','new','versions','read'),title:str,project:str,version:str},['action'],async(x,a)=>{
  let c=x.c;
+ const summary=p=>({id:p.id,title:p.title,head:p.head,role:p.lead===c.actor?'发起人':p.editors?.includes(c.actor)?'协作者':'只读',shared:p.shared===true});
+ if(c.team&&a.action==='list')return data((await x.projects.list(c)).slice(-40).map(summary));
  if(a.action==='list'){const result=[];for(const {value:p} of await x.db.list(c,'project')){try{await x.check({...c,project:p.id});result.push(p);}catch{}}return data(result.slice(-40));}
  if(['open','new'].includes(a.action)){
-  ensure(!x.parts.length,'SEPARATE_TURN');if(a.action==='new'){ensure(a.title);c=await x.projects.start(c,a.title);}else{ensure(a.project);c={...c,project:a.project};await x.check(c);}
-  const p=await x.projects.project(c);x.c=c;x.hasBase=!!p.head;x.changed=true;return data(p);
+  ensure(!x.parts.length,'SEPARATE_TURN');
+  if(a.action==='new'){ensure(a.title);c=await x.projects.start(c,a.title);}
+  else{ensure(a.project);c=c.team?await x.projects.open(c,a.project):{...c,project:a.project};await x.check(c);}
+   const p=await x.projects.project(c);x.c=c;x.hasBase=!!p.head;x.changed=true;
+   x.keepStyle=p.head?(await x.projects.load(c,p.head)).doc.styleId:undefined;
+   return data(c.team?summary(p):p);
  }
  const p=await x.projects.project(c);
  if(a.action==='versions')return data((await x.db.list(c,'version')).filter(r=>r.value.project===c.project).map(({value:{id,parents,reason,createdAt}})=>({id,parents,reason,createdAt})).sort((a,b)=>a.createdAt-b.createdAt).slice(-40));
- return data(await x.projects.editorCallbacks().load(c,a.version||p.head));
+ const result=await x.projects.editorCallbacks().load(c,a.version||p.head);
+ if(c.team)return data({doc:result.doc,comments:result.comments.map(({layer,rect,text})=>({layer,rect,text}))});
+ return data(result);
 });
+function verifyStyleCopy(original,changed){
+ const content=doc=>Object.fromEntries(doc.layers.filter(l=>['text','image','qr'].includes(l.type)).map(l=>[l.id,[l.type,l.text,l.assetRef]]));
+ ensure(require('node:util').isDeepStrictEqual(content(original),content(changed)),'COPY_DRIFT');
+}
 async function draft(x,args){
   const trial=await x.projects.trial(x.c,args);
+  if(trial.doc.styleId){
+   const report=design.reviewStyle(trial.doc);
+   if(!report.ok)throw Object.assign(Error('STYLE_DRIFT'),{code:'STYLE_DRIFT',parameterHint:'偏离选定风格，请保留关键配色、结构和文字层级，只调整要求的内容。'});
+  }
   const masked=!trial.rights.model&&Object.keys(trial.doc.assets).length>0;
   ensure((masked||trial.rights.model)&&await x.may(x.c,'model',masked?{}:{asset:trial}),'VISION_DENIED');
   const draftId=id('trial'),buffer=masked?await layoutProof(trial.doc):await thumb(trial.image,1280);
@@ -199,8 +236,24 @@ const evidence={type:'string',minLength:6,maxLength:240,pattern:'\\S{2,}'};
 add('review_draft','只评刚看过的 draftId。创意 idea 25、冲击 impact 20、构图 composition 15、字排 typography 15、细节 detail 10、品牌 brand 10、传播 reach 5。observation 写图中具体视觉证据，weakness 指出最弱处与修改方向。硬伤 fatal 或总分低于85必须 redo，否则可 select。',{draftId:str,scores:{type:'object',properties:Object.fromEntries(Object.entries(rubric).map(([key,maximum])=>[key,{type:'integer',minimum:0,maximum}])),required:Object.keys(rubric),additionalProperties:false},observation:evidence,weakness:evidence,fatal:bool,decision:choices('select','redo')},['draftId','scores','observation','weakness','fatal','decision'],async(x,a)=>{
  const pending=x.pending;ensure(pending&&pending.draftId===a.draftId,'STALE');
  const {trial,signature,reason}=pending,total=Object.values(a.scores).reduce((sum,v)=>sum+v,0);
- if(total<85||a.fatal||a.decision==='redo'){
+  if(total<85||a.fatal||a.decision==='redo'){
   x.rejected.add(signature);x.pending=null;
+  if(x.styleChoice?.baseVersion&&x.styleChoice.styleId!=='free'){
+   // A rejected switch has one more layout. Keep it outside the version graph,
+   // and hand its actual pixels back to the reviewer under a new draft ID.
+   x.styleStopped=true;
+   if(x.rejected.size===1){
+    const {baseVersion,styleId}=x.styleChoice;
+    const base=await x.projects.load(x.c,baseVersion);
+    const doc=design.applyStyle(trial.doc,styleId,{retry:true});
+    verifyStyleCopy(base.doc,doc);
+    const next=await draft(x,{doc,baseVersion,referenceIds:base.referenceIds,reason:'保留文案，重新排版'});
+    x.styleStopped=false;
+    Object.assign(next.data,{selected:false,total,weakness:a.weakness,next:'上一稿已淘汰。请针对指出的弱项，单独看图复核这份新排版，仍有硬伤或不足 85 分须退稿。'});
+    return next;
+   }
+   return data({selected:false,total,weakness:a.weakness,next:'两版均未通过，停止出稿。'});
+  }
   return data({selected:false,total,weakness:a.weakness,next:x.hasBase?'这张已淘汰。按弱项重做，局部修改仍以原版为基准，不能超出要求。':'首稿已淘汰，没有可修改的版本。请用 create_draft 提交完整新稿。'});
  }
  const saved=await trial.commit();const record=await x.projects.load(x.c,saved.version);
@@ -210,11 +263,21 @@ add('review_draft','只评刚看过的 draftId。创意 idea 25、冲击 impact 
  return {...data({...saved,selected:true,queued:true,total,layoutOnly:x.masked}),final:reason};
 });
 add('create_draft','试排可编辑海报，先看图再单独 review_draft。直接用layers实现你的视觉创意，不用选主题。'+design.guidance+' 标题用id title，日期用date。也可用 svg 字符串替换 layers，最多128 KiB，根设 width、height 或 viewBox="0 0 720 960"，仅绝对大写路径、基本几何、文字和本地渐变，不用脚本、实体、样式表、外链或图片。只有明确要色卡或快速预设才单给theme。reason为一句设计判断。',{layers:list(obj,512),svg:{type:'string',minLength:1,maxLength:131072},w:num,h:num,reason:str,referenceIds:list(str),title:str,school:str,subtitle:str,date:str,location:str,action:str,theme:choices('swatches','paper','orbit','garden'),palette:list(str),qrUrl:str,assetRef:str,dpi:num,bleed:num},['reason'],async(x,{reason,referenceIds=[],...spec})=>{
-  ensure(spec.layers||spec.theme||spec.svg,'NEED_LAYERS');
+   const styleId=x.styleChoice?.styleId||x.keepStyle;
+   if(styleId&&styleId!=='free'&&!spec.layers&&!spec.svg)spec.theme='paper';
+   ensure(spec.layers||spec.theme||spec.svg,'NEED_LAYERS');
   if(spec.svg)ensure(!spec.layers&&Buffer.byteLength(spec.svg)<=131072,'INVALID_SVG');
  if(!x.c.project){x.c=await x.projects.start(x.c,spec.title||reason);x.changed=true;}
  for(const key of referenceIds){const r=x.candidates.get(key);ensure(r);await fetchImage(x,r);}
- const p=await x.projects.project(x.c);return draft(x,{doc:design.create(spec),reason,referenceIds,baseVersion:p.head});
+  const p=await x.projects.project(x.c),source=design.create(spec);
+  const doc=styleId&&styleId!=='free'?design.applyStyle(source,styleId):source;
+  if(x.styleChoice?.baseVersion){
+   ensure(x.styleChoice.baseVersion===p.head,'STALE');
+   const base=await x.projects.load(x.c,p.head);
+   const copy=d=>d.layers.filter(l=>['text','qr'].includes(l.type)&&l.text).map(l=>l.text).sort();
+   ensure(require('node:util').isDeepStrictEqual(copy(doc),copy(base.doc)),'COPY_DRIFT');
+  }
+  return draft(x,{doc,reason,referenceIds,baseVersion:p.head});
 });
 add('revise','局部修改后看图再单独 review_draft。ops示例 [{"op":"replaceText","layer":"date","value":"5月25日"}]，另有move(x,y)、setStyle(style)、copy(version,from)、replaceImage(assetRef)、hide或lock(value)。回退仅传restore原版本。',{baseVersion:str,ops:list(obj,512),restore:str,reason:str},['reason'],async(x,a)=>{
   const p=await x.projects.project(x.c);ensure(!a.restore!==!a.ops,'PARAMETERS');
@@ -251,7 +314,7 @@ add('proof','查看原稿、比较、发画布、标注、审稿签认、正式�
    x.parts.push({kind:'image',buffer:await x.projects.asset(c,previewId),ref:{id:previewId,version:v,title:'待核稿'}},{kind:'card',previewVersion:v,card:await x.actions.issue(c,{type:a.action,version:v})});return data({review,queued:true});}
  if(a.action==='deliver')x.parts.push(...await x.projects.deliver(c,v));
  if(a.action==='motion')x.parts.push({kind:'file',buffer:await design.animate(doc,x.projects.opts(c,{draft:true})),name:'动效预览.mp4',version:v});
- if(a.action==='annotate'){ensure(a.annotations);const comments=a.annotations.map(({box,layer,text})=>({version:v,layer,rect:box,text}));const buffer=await design.render(doc,x.projects.opts(c,{draft:true,annotations:a.annotations}));await x.projects.save(c,{baseVersion:v,comments,reason:'飞书标注'});x.parts.push({kind:'image',buffer,version:v});}
+  if(a.action==='annotate'){ensure(a.annotations);const comments=a.annotations.map(({box,layer,text})=>({version:v,layer,rect:box,text}));const buffer=await design.render(doc,x.projects.opts(c,{draft:true,annotations:a.annotations}));const saved=await x.projects.save(c,{baseVersion:v,comments,reason:'飞书标注'});if(c.team)ensure(!saved.conflict,'STALE');x.parts.push({kind:'image',buffer,version:v});}
  if(['preview','compare'].includes(a.action))for(const version of a.action==='compare'?[v,a.other]:[v]){const rec=await x.projects.load(c,version);x.parts.push({kind:'image',buffer:await x.projects.asset(c,rec.previewId),ref:{id:rec.previewId,version,title:rec.reason}});}
  return data({queued:true,version:v});
 });

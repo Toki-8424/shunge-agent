@@ -20,8 +20,12 @@ const files = {
 };
 const allowed = new Set(Object.entries(files).flatMap(([folder, names]) => names.split(' ').map(name => folder ? `${folder}/${name}` : name)));
 allowed.add('review-fixture.js');
+const teamFiles = 'group-brain.js group-context.js group-input.js group-ocr.js group-ocr.m group-vision.js style-catalog.js style-runtime.js style-session.js team-binding.js team-queue.js team-tools.js design/style.js'.split(' ');
+const teamTests = 'group-brain group-input group-ocr group-vision runtime-context runtime-team style-catalog style-runtime style-session team-binding team-integration team-projects team-queue team-roster team-tools design/style'.split(' ');
+for (const name of teamFiles) allowed.add(name);
+for (const name of teamTests) allowed.add(`${name}.test.js`);
 const required = ['package.json', 'package-lock.json', 'gateway.js', 'runtime.js', 'outbox.js', 'actions.js', 'tools.js', 'model.js', 'identity.md', 'config.js',
-  'projects.js', 'material.js', 'feishu.js', ...Object.keys(files).filter(Boolean).map(k => `${k}/index.js`)];
+  'projects.js', 'material.js', 'feishu.js', ...teamFiles, ...Object.keys(files).filter(Boolean).map(k => `${k}/index.js`)];
 const blocked = [
   /-----BEGIN (?:RSA |OPENSSH |EC |DSA |ENCRYPTED )?PRIVATE KEY-----|(?:ghp_|github_pat_|sk-|xox[baprs]-)[a-zA-Z0-9_-]{16,}/i,
   /(?:appSecret|password|api[_-]?key|authorization|token|secret)\s*["']?\s*[:=]\s*["'][^"'\n]{8,}["']/i,

@@ -17,6 +17,7 @@ trial/references/*
 *.html
 !studio/editor/app.html
 studio/editor/*.png
+studio/.group-ocr-local
 *.pem
 *.key
 outputs/

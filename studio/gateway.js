@@ -91,7 +91,9 @@ async function start({check=false}={},deps={}){
     db=await openStore(cfg.store);await configure(db,cfg.directory);
     const opts={appId:cfg.feishu.appId,appSecret:cfg.feishu.appSecret,domain:sdk.Domain.Feishu,logger};
     const client=new sdk.Client(opts);
-    app=runtime({cfg,db,transport:createTransport({client}),stop,report});
+    const transport=createTransport({client});
+    if(cfg.mode==='personal'&&cfg.owner)await require('./team-binding').init({cfg,db,transport});
+    app=runtime({cfg,db,transport,stop,report});
     server=http.createServer({headersTimeout:10000,requestTimeout:30000},(req,res)=>{
       if(closing||!req.url.startsWith('/editor/')){res.writeHead(404);return res.end();}
       track(Promise.resolve().then(()=>app.editor.handler(req,res)).catch(()=>{if(!res.headersSent)res.writeHead(500);res.end();}));

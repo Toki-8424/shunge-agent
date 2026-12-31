@@ -2,6 +2,7 @@
 const sharp=require('sharp');
 const {addAbortSignal}=require('node:stream');
 const {createHash}=require('node:crypto');
+const groupInput=require('./group-input');
 const id=s=>typeof s==='string'&&/^[A-Za-z0-9_-]{1,256}$/.test(s);
 function check(ok){if(!ok)throw Error('INVALID_RESPONSE');}
 function named(bytes,name){
@@ -66,6 +67,7 @@ function createTransport({client}){
   });
   const image=guarded('FEISHU_IMAGE_FAILED',async(ctx,key)=>{
     check(id(ctx.messageId)&&id(key));
+    if(ctx.team)check(groupInput.canReadImage(ctx,key));
     const resource=await im.messageResource.get({path:{message_id:ctx.messageId,file_key:key},params:{type:'image'}});
     const stream=resource.getReadableStream(),limit=12*1024*1024;
     const signal=AbortSignal.timeout(30000);
@@ -79,12 +81,14 @@ function createTransport({client}){
     const photo=sharp(Buffer.concat(chunks),{limitInputPixels:32e6,failOn:'warning'});
     const meta=await photo.metadata();check(['jpeg','png','webp'].includes(meta.format)&&!(meta.pages>1));
     ctx.signal?.throwIfAborted();
-    return photo.rotate().resize(4096,4096,{fit:'inside',withoutEnlargement:true}).flatten({background:'#ffffff'}).jpeg({quality:92}).toBuffer();
+    const bytes=await photo.rotate().resize(4096,4096,{fit:'inside',withoutEnlargement:true}).flatten({background:'#ffffff'}).jpeg({quality:92}).toBuffer();
+    ctx.signal?.throwIfAborted();
+    if(ctx.team)check(groupInput.canReadImage(ctx,key));
+    return bytes;
   });
-  const audience=guarded('FEISHU_AUDIENCE_FAILED',async ctx=>{
-    if(ctx.privateChat===true){check(id(ctx.actor));return [ctx.actor];}
+  async function roster(ctx){
     check(id(ctx.rawChat));
-    const members=new Set(),pages=new Set();let page_token,total;
+    const members=new Map(),pages=new Set();let page_token,total;
     do{
       ctx.signal?.throwIfAborted();check(pages.size<1000&&!pages.has(page_token));pages.add(page_token);
       const r=await im.chatMembers.get({path:{chat_id:ctx.rawChat},params:{member_id_type:'open_id',page_size:100,check_security_conf:true,...(page_token?{page_token}:{})}});
@@ -92,13 +96,55 @@ function createTransport({client}){
       if(d.member_total!==undefined){total??=d.member_total;check(Number.isSafeInteger(total)&&total===d.member_total);}
       for(const m of d.items){
         check(id(m.member_id)&&(!m.member_id_type||m.member_id_type==='open_id')&&!members.has(m.member_id));
-        members.add(m.member_id);
+        members.set(m.member_id,m.name);
       }
       if(!d.has_more)break;
       page_token=d.page_token;check(typeof page_token==='string'&&page_token.length>0&&page_token.length<=4096);
     }while(true);
-    check(members.size&&(total===undefined||members.size===total));return [...members];
+    check(members.size&&(total===undefined||members.size===total));return members;
+  }
+  // Only overlap is shared. Retire the entry before delivering a result to any waiter.
+  const inflight=new Map();
+  async function teamRoster({tenant,space,aclRev,rawChat,signal}){
+    check(id(rawChat));
+    const key=JSON.stringify([tenant,space,aclRev,rawChat]);
+    let row=inflight.get(key);
+    const forget=()=>{if(inflight.get(key)===row)inflight.delete(key);};
+    if(!row){
+      row={controller:new AbortController(),waiters:0};
+      inflight.set(key,row);
+      row.promise=roster({rawChat,signal:row.controller.signal}).finally(forget);
+    }
+    row.waiters++;
+    let abort;
+    try{
+      const members=signal?await Promise.race([row.promise,new Promise((_,reject)=>{
+        abort=()=>reject(signal.reason);
+        signal.addEventListener('abort',abort,{once:true});
+        if(signal.aborted)abort();
+      })]):await row.promise;
+      signal?.throwIfAborted();
+      return [...members.keys()];
+    }finally{
+      if(abort)signal.removeEventListener('abort',abort);
+      if(--row.waiters===0){forget();row.controller.abort();}
+    }
+  }
+  const audience=guarded('FEISHU_AUDIENCE_FAILED',async ctx=>{
+    if(ctx.privateChat===true){check(id(ctx.actor));return [ctx.actor];}
+    if(ctx.team===true)return teamRoster(ctx);
+    return [...(await roster(ctx)).keys()];
   });
-  return {send,image,audience};
+  const botId=guarded('FEISHU_BOT_FAILED',async()=>{
+    const r=await client.request({method:'GET',url:'/open-apis/bot/v3/info'});
+    check(r?.code===0&&id(r.bot?.open_id)&&r.bot.open_id.startsWith('ou_'));return r.bot.open_id;
+  });
+  const groupInfo=guarded('FEISHU_GROUP_FAILED',async ctx=>{
+    const members=await roster(ctx);
+    const r=await im.chat.get({path:{chat_id:ctx.rawChat}});
+    check(r?.code===0&&typeof r.data?.name==='string'&&r.data.name.trim());
+    return {name:r.data.name,members:[...members].map(([id,name])=>({id,name}))};
+  });
+  return {send,image,audience,botId,groupInfo,history:(ctx,options)=>groupInput.history(im,ctx,options)};
 }
 module.exports={createTransport};

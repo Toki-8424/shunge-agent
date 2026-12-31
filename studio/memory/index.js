@@ -113,7 +113,9 @@ function createMemory({db,now=Date.now,halfLifeDays=120,timezone='Asia/Shanghai'
     });
   }
   async function rate(ctx,input={}){
-    const version=idOf(input.version),value=input.score??input.value,scope=scopeOf(ctx,input.scope||(privateChat(ctx)?'private':'project'));
+    const levels=['完全不行','需要调整','可以使用','非常满意'];
+    const version=idOf(input.version),value=input.level?levels.indexOf(input.level)+1:input.score??input.value,scope=scopeOf(ctx,input.scope||(privateChat(ctx)?'private':'project'));
+    if(ctx.team)need(scope==='project'&&levels.includes(input.level),'DENIED');
     if(scope==='space')need(role(ctx,'owner'),'DENIED');
     const dimension=text(input.dimension,80)||'overall',feature=text(input.feature),direction=input.direction??0;
     need(Number.isInteger(value)&&value>=1&&value<=5&&[-1,0,1].includes(direction));
@@ -129,7 +131,7 @@ function createMemory({db,now=Date.now,halfLifeDays=120,timezone='Asia/Shanghai'
         need(input.supersedes===prev.eventId,'STALE');
         revisions.push(current(prev));
       } else need(!input.supersedes,'STALE');
-      const entry={id:key,actor:ctx.actor,project:ctx.project||'',eventId,assetId,scope,version,value,scale:5,reason,feature,direction,dimension,expires,confidence,
+      const entry={id:key,actor:ctx.actor,project:ctx.project||'',eventId,assetId,scope,version,value,scale:input.level?4:5,...(input.level?{level:input.level}:{}),reason,feature,direction,dimension,expires,confidence,
         createdAt:now(),supersedes:prev?.eventId||'',revisions,withdrawn:false};
       await tx.put(ctx,'feedback',key,entry,{ifRev:row?.rev||0,scope});return current(entry);
     });
@@ -150,6 +152,7 @@ function createMemory({db,now=Date.now,halfLifeDays=120,timezone='Asia/Shanghai'
   }
   function decay(v){return (v.confidence??1)*2**(-Math.max(0,now()-v.createdAt)/(halfLifeDays*86400000));}
   async function preferences(ctx){
+    if(ctx.team)return (await db.list(ctx,'team-preference')).reverse().map(({value})=>({scope:'personal',feature:value.feature,score:1}));
     const totals=new Map();
     for(const v of await feedback(ctx)){
       if(!v.feature||!v.direction||v.scope==='project')continue;
@@ -263,6 +266,9 @@ function createMemory({db,now=Date.now,halfLifeDays=120,timezone='Asia/Shanghai'
     return entries.filter(v=>v.state==='published'&&okUntil(v,now())).map(v=>({id:v.id,title:v.title,body:v.body,type:v.type,source:v.source,scenario:v.scenario,counterexample:v.counterexample,expires:v.expires,score:match(query,[v.title,v.body,v.scenario].join(' '))??1})).filter(v=>v.score>0).sort((a,b)=>b.score-a.score).slice(0,limitOf(q.limit));
   }
   async function candidates(ctx){need(role(ctx,'owner','reviewer'),'DENIED');return visible(db,ctx,'lesson');}
-  return {index,setRights,forget,search,rate,withdraw,feedback,preferences,decide,history,propose,review,knowledge,candidates};
+  async function brand(ctx){
+    return ctx.team?(await db.list(ctx,'team-brand')).filter(r=>r.value.confirmed===true).slice(-12).map(r=>r.value.feature):[];
+  }
+  return {index,setRights,forget,search,rate,withdraw,feedback,preferences,brand,decide,history,propose,review,knowledge,candidates};
 }
 module.exports={createMemory,analyze,rankComponents,terms,match};

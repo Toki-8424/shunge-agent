@@ -1,4 +1,4 @@
-# 设计工具接口 · v0.8.0
+# 设计工具接口 · v0.9.0
 
 `require('./design')`。纯 Node 22 CommonJS，输出用内存 Buffer。图片解码用 sharp，固定本机 Chromium 断网渲染，默认 macOS Google Chrome / PingFang SC，Linux 需设置 `SHUNGE_CHROME` 并安装 Noto Sans CJK SC。字体由宿主授权安装，不打包分发。未安装中文字体应阻止正式交付。
 

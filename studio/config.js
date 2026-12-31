@@ -19,6 +19,15 @@ function personalOwner(){
   ensure(ids.length===1,'BINDING');return ids[0].name;
 }
 function endpoint(url,local=false){const u=new URL(url);ensure(!u.username&&!u.password&&!u.hash&&!u.search&&(u.protocol==='https:'||local&&u.protocol==='http:'&&u.hostname==='127.0.0.1'),'ENDPOINT');return u;}
+function teamLimits(env){
+ const limits={};
+ for(const [key,name,min,max=Number.MAX_SAFE_INTEGER] of [['concurrency','CONCURRENCY',1,2],['perPersonQueue','PER_PERSON_QUEUE',1],['maxQueue','MAX_QUEUE',1],['dailyCalls','DAILY_CALLS',0],['teamDailyCalls','TOTAL_DAILY_CALLS',0]]){
+  const raw=env['SG_TEAM_'+name];if(raw===undefined)continue;
+  const n=Number(raw);ensure(/^\d+$/.test(raw)&&Number.isSafeInteger(n)&&n>=min&&n<=max,'CONFIG');limits[key]=n;
+ }
+ return limits;
+}
+const studioDefaults=Object.freeze({stylePresets:true,interactive:true});
 async function config(env=process.env){
  const mode=env.SG_MODE||'personal';ensure(['personal','enterprise'].includes(mode),'MODE');const local=mode==='personal';
  const dir=env.SG_DATA_DIR||path.join(os.homedir(),'Library','Application Support','ShungeLocal','studio');
@@ -45,14 +54,19 @@ async function config(env=process.env){
  const library=env.SG_MATERIAL_FILE?resource(env.SG_MATERIAL_FILE):undefined;
  const transition=local&&/^[\p{Script=Han} ]{2,32}$/u.test(env.SG_PREVIOUS_TOPIC||'')?env.SG_PREVIOUS_TOPIC:undefined;
  if(!local&&env.SG_CATALOG_URL){const url=endpoint(env.SG_CATALOG_URL);ensure(policy.egress.search&&policy.egress.origins.includes(url.origin));model.catalog={endpoint:url.href,key:bytes(env.SG_CATALOG_KEY_FILE).toString().trim(),origins:policy.egress.origins};}
- return {mode,owner,library,transition,interactive:true,verifyOwner:local?()=>personalOwner()===owner:undefined,store:{dir:path.join(dir,'db'),guardDir:env.SG_GUARD_DIR||path.join(dir,'revocations'),key,environment:mode,strict:true,connectionString:local?undefined:env.SG_DATABASE_URL},directory,model,feishu,policy,origin,editorPort:local?39388:Number(env.SG_EDITOR_PORT||39388),directoryFile:local?null:env.SG_DIRECTORY_FILE,policyFile:local?null:env.SG_POLICY_FILE,media:!local&&env.SG_MEDIA_CONFIG?resource(env.SG_MEDIA_CONFIG):null};
+  return {...studioDefaults,mode,owner,library,transition,teamLimits:local?teamLimits(env):undefined,verifyOwner:local?()=>personalOwner()===owner:undefined,store:{dir:path.join(dir,'db'),guardDir:env.SG_GUARD_DIR||path.join(dir,'revocations'),key,environment:mode,strict:true,connectionString:local?undefined:env.SG_DATABASE_URL},directory,model,feishu,policy,origin,editorPort:local?39388:Number(env.SG_EDITOR_PORT||39388),directoryFile:local?null:env.SG_DIRECTORY_FILE,policyFile:local?null:env.SG_POLICY_FILE,media:!local&&env.SG_MEDIA_CONFIG?resource(env.SG_MEDIA_CONFIG):null};
 }
 function context(cfg,{tenant,user,chat,group,task}){
  const local=cfg.mode==='personal';
- if(local){ensure(!group&&hash(chat,user)===cfg.owner);tenant='personal';user='owner';chat='private';}
+ if(local&&!group){ensure(hash(chat,user)===cfg.owner);tenant='personal';user='owner';chat='private';}
+ if(local&&group){
+  ensure(cfg.team?.botId&&tenant&&tenant===cfg.directory.find(d=>d.team&&Object.hasOwn(d.chats,chat))?.sourceTenant);
+  tenant='team';
+ }
  const spaces=cfg.directory.filter(d=>d.tenant===tenant&&Object.hasOwn(d.chats,chat)&&d.chats[chat].includes(user));ensure(spaces.length===1);
  const {space,aclRev,chats,members,privateChats=[]}=spaces[0];ensure(privateChats.includes(chat)===!group);
  ensure(Object.hasOwn(members,user)&&chats[chat].length&& (group||chats[chat].length===1));
- return {tenant,space,actor:user,chat,chatType:group?'group':'p2p',privateChat:!group,project:'',roles:members[user],audience:chats[chat],aclRev,task};
+ if(local&&group)ensure(spaces[0].team===true&&user!==cfg.team.botId);
+ return {tenant,space,actor:user,chat,chatType:group?'group':'p2p',privateChat:!group,project:'',roles:members[user],audience:chats[chat],aclRev,task,...(local&&group?{team:true,discussion:spaces[0].discussion===true}:{})};
 }
-module.exports={config,context,hash,ensure,endpoint,resource,MODEL};
+module.exports={config,context,hash,ensure,endpoint,resource,MODEL,teamLimits,studioDefaults};

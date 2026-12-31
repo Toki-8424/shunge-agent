@@ -6,6 +6,17 @@ const sharp=require('sharp');
 const {projects}=require('./projects');
 const {openStore}=require('./store');
 const {createMemory}=require('./memory');
+test('内部编号不误触手机号过滤，真实连续号码仍会拦截',t=>{
+ const {sensitive}=require('./model'),{id}=require('./projects');
+ t.mock.method(require('node:crypto'),'randomUUID',()=> '13812345-678a-4bcd-81ab-0daabbccddff');
+ const dummyPhone='138'+'12345678';
+ assert.equal(sensitive(`ref${dummyPhone}a4bcd81`),true);
+ for(const prefix of ['ref','trial','photo','v','p']){
+  const key=id(prefix);
+  assert.equal(sensitive(JSON.stringify({id:key})),false);
+  assert.equal(sensitive(JSON.stringify({id:key,text:dummyPhone})),true);
+ }
+});
 const design=require('./design');
 const directory={tenant:'example',space:'sandbox',aclRev:1,members:{a:['owner','reviewer'],b:['editor']},chats:{dm:['a'],room:['a','b']},privateChats:['dm']};
 const a={tenant:'example',space:'sandbox',actor:'a',aclRev:1,chat:'dm',chatType:'p2p',privateChat:true,roles:['owner'],audience:['a'],project:''};
